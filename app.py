@@ -998,9 +998,13 @@ if st.session_state.get("quality_time") is not None:
 # --------------------------------
 
 def is_quality_approved(result):
-    """品質チェック結果が公開推奨か判定する"""
+    """公開推奨でも根拠確認事項が残っていれば修正を続ける"""
+
     if not result:
         return False
+
+    # 総合判定を確認
+    verdict_approved = False
 
     for line in result.splitlines():
         if "総合判定" in line:
@@ -1009,9 +1013,39 @@ def is_quality_approved(result):
                 and "修正後" not in line
                 and "公開非推奨" not in line
             ):
-                return True
+                verdict_approved = True
+                break
 
-    return False
+    if not verdict_approved:
+        return False
+
+    # 根拠確認が必要な表現の有無を確認
+    check_sections = [
+        "【根拠確認が必要な表現】",
+        "【プログラムによる判定】",
+    ]
+
+    for section_name in check_sections:
+
+        if section_name not in result:
+            continue
+
+        section_text = result.split(section_name, 1)[1]
+
+        # 次の見出しまでを対象にする
+        if "【" in section_text:
+            section_text = section_text.split("【", 1)[0]
+
+        section_text = section_text.strip()
+
+        # 指摘が残っている場合は合格にしない
+        if section_text and not (
+            section_text.startswith("なし")
+            or section_text.startswith("特になし")
+        ):
+            return False
+
+    return True
 
 
 if st.session_state.get("generated_article"):
