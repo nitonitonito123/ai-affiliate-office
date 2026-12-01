@@ -1003,7 +1003,6 @@ def is_quality_approved(result):
     if not result:
         return False
 
-    # 総合判定を確認
     verdict_approved = False
 
     for line in result.splitlines():
@@ -1019,7 +1018,6 @@ def is_quality_approved(result):
     if not verdict_approved:
         return False
 
-    # 根拠確認が必要な表現の有無を確認
     check_sections = [
         "【根拠確認が必要な表現】",
         "【プログラムによる判定】",
@@ -1032,13 +1030,11 @@ def is_quality_approved(result):
 
         section_text = result.split(section_name, 1)[1]
 
-        # 次の見出しまでを対象にする
         if "【" in section_text:
             section_text = section_text.split("【", 1)[0]
 
         section_text = section_text.strip()
 
-        # 指摘が残っている場合は合格にしない
         if section_text and not (
             section_text.startswith("なし")
             or section_text.startswith("特になし")
@@ -1068,14 +1064,12 @@ if st.session_state.get("generated_article"):
             "generated_selected_item"
         )
 
-        article_title = next(
-            (
-                line.strip()
-                for line in current_article.splitlines()
-                if line.strip()
-            ),
-            "記事"
+        generated_article_type = st.session_state.get(
+            "generated_article_type",
+            "一般記事"
         )
+
+        article_title = get_article_title(current_article)
 
         revision_count = 0
         approved = False
@@ -1091,7 +1085,8 @@ if st.session_state.get("generated_article"):
                 quality_result = check_article_quality(
                     title=article_title,
                     body=current_article,
-                    selected_item=selected_item
+                    selected_item=selected_item,
+                    article_type=generated_article_type
                 )
 
                 approved = is_quality_approved(
@@ -1110,16 +1105,41 @@ if st.session_state.get("generated_article"):
                             title=article_title,
                             body=current_article,
                             quality_result=quality_result,
-                            selected_item=selected_item
+                            selected_item=selected_item,
+                            article_type=generated_article_type
                         )
 
-                        if not revised_article or not revised_article.strip():
+                        if (
+                            not revised_article
+                            or not revised_article.strip()
+                        ):
                             st.warning(
                                 "修正後の記事を取得できませんでした。"
                             )
                             break
 
-                        current_article = revised_article
+                        # アフィリエイト記事のリンクとPR表記を維持
+                        if generated_article_type == "アフィリエイト記事":
+
+                            revised_article = ensure_pr_disclosure(
+                                revised_article.strip()
+                            )
+
+                            revised_article = insert_affiliate_link(
+                                revised_article,
+                                selected_item
+                            )
+
+                            if not has_affiliate_link_block(
+                                revised_article
+                            ):
+                                st.error(
+                                    "アフィリエイトリンクを確認できません。"
+                                    "安全のため自動修正を停止しました。"
+                                )
+                                break
+
+                        current_article = revised_article.strip()
                         revision_count += 1
 
                     with st.spinner(
@@ -1129,7 +1149,8 @@ if st.session_state.get("generated_article"):
                         quality_result = check_article_quality(
                             title=article_title,
                             body=current_article,
-                            selected_item=selected_item
+                            selected_item=selected_item,
+                            article_type=generated_article_type
                         )
 
                         approved = is_quality_approved(
@@ -1139,14 +1160,31 @@ if st.session_state.get("generated_article"):
                     if approved:
                         break
 
-            # 結果を保存
+            # 修正前の記事と比較
+            article_changed = (
+                current_article
+                != st.session_state["generated_article"]
+            )
+
+            # 最終記事と品質チェック結果を保存
             st.session_state["generated_article"] = current_article
             st.session_state["quality_result"] = quality_result
-            st.session_state["auto_quality_revision_count"] = revision_count
+
+            st.session_state["auto_quality_revision_count"] = (
+                revision_count
+            )
+
             st.session_state["auto_quality_approved"] = approved
+
             st.session_state["quality_time"] = (
                 time.perf_counter() - start_time
             )
+
+            # 記事が変わった場合はプレビューのキーを更新
+            if article_changed:
+                st.session_state["article_revision"] = (
+                    st.session_state.get("article_revision", 0) + 1
+                )
 
             if approved:
                 st.success(
@@ -1181,8 +1219,6 @@ if st.session_state.get("generated_article"):
             ),
             "回"
         )
-
-
 # --------------------------------
 # グミのチェック結果表示
 # --------------------------------
