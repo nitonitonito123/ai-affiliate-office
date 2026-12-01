@@ -1546,23 +1546,100 @@ if saved_articles:
 
     st.caption(f"記事種類の判定：{saved_article_type}")
 
-    # --------------------------------
-    # 保存済み記事の品質チェック
-    # --------------------------------
+ 
+# --------------------------------
+# 保存済み記事・編集・品質チェック機能
+# --------------------------------
 
-    st.divider()
-    st.subheader("🔍 保存済み記事の品質チェック")
+st.header("📚 保存済み記事")
 
-    st.caption(
-        "現在編集欄に表示されているタイトル・本文を直接チェックします。"
-        "保存前の記事でもチェックできます。"
+saved_articles = get_articles()
+
+if saved_articles:
+
+    article_options = {
+        f"{article['title']}（ID：{article['id']}）": article
+        for article in saved_articles
+    }
+
+    selected_title = st.selectbox(
+        "編集する記事を選択",
+        list(article_options.keys()),
+        key="saved_article_selector"
     )
+
+    selected_article = article_options[selected_title]
+    article_id = selected_article["id"]
+
+    title_key = f"saved_title_{article_id}"
+    body_key = f"saved_body_{article_id}"
+    quality_key = f"saved_quality_{article_id}"
+    quality_body_key = f"saved_quality_body_{article_id}"
+    quality_title_key = f"saved_quality_title_{article_id}"
+    pending_revision_key = f"pending_saved_revision_{article_id}"
+
+    # 自動修正結果の保存キー
+    auto_count_key = f"saved_auto_revision_count_{article_id}"
+    auto_approved_key = f"saved_auto_approved_{article_id}"
+    auto_result_key = f"saved_auto_result_{article_id}"
+
+    # 初回だけDBから読み込む
+    if title_key not in st.session_state:
+        st.session_state[title_key] = selected_article["title"]
+
+    if body_key not in st.session_state:
+        st.session_state[body_key] = selected_article["body"]
+
+    # 自動修正後の本文を反映
+    if pending_revision_key in st.session_state:
+        st.session_state[body_key] = st.session_state.pop(
+            pending_revision_key
+        )
+
+    # --------------------------------
+    # 記事編集
+    # --------------------------------
+
+    st.subheader("✏️ 記事の編集")
+
+    edited_title = st.text_input(
+        "記事タイトル",
+        key=title_key
+    )
+
+    edited_body = st.text_area(
+        "記事本文",
+        height=400,
+        key=body_key
+    )
+
+    # --------------------------------
+    # 記事種類の自動判定
+    # --------------------------------
+
+    if (
+        AFFILIATE_BLOCK_START in edited_body
+        or "アフィリエイト広告" in edited_body
+        or "アフィリエイトリンク" in edited_body
+    ):
+        saved_article_type = "アフィリエイト記事"
+    else:
+        saved_article_type = "一般記事"
+
+    st.caption(f"記事種類の判定：{saved_article_type}")
 
     if saved_article_type == "アフィリエイト記事":
         st.warning(
             "保存済み記事には商品情報が保存されていないため、"
-            "商品情報の確認状態は未確認として評価します。"
+            "商品仕様・価格・商品情報の確認は別途必要です。"
         )
+
+    # --------------------------------
+    # 品質チェック
+    # --------------------------------
+
+    st.divider()
+    st.subheader("🔍 保存済み記事の品質チェック")
 
     if st.button(
         "🔍 この保存済み記事を品質チェック",
@@ -1578,7 +1655,7 @@ if saved_articles:
 
         else:
             try:
-                with st.spinner("グミが現在の編集内容を確認しています..."):
+                with st.spinner("グミが記事を確認しています..."):
 
                     quality_result = check_article_quality(
                         title=edited_title.strip(),
@@ -1587,17 +1664,23 @@ if saved_articles:
                         article_type=saved_article_type
                     )
 
-                    st.session_state[quality_key] = quality_result
-                    st.session_state[quality_body_key] = edited_body
-                    st.session_state[quality_title_key] = edited_title.strip()
+                st.session_state[quality_key] = quality_result
+                st.session_state[quality_body_key] = edited_body
+                st.session_state[quality_title_key] = edited_title.strip()
+
+                # 新しい品質チェックでは過去の自動修正結果をリセット
+                st.session_state.pop(auto_count_key, None)
+                st.session_state.pop(auto_approved_key, None)
+                st.session_state.pop(auto_result_key, None)
 
                 st.success("品質チェックが完了しました！")
+                st.rerun()
 
             except Exception as e:
                 st.error(f"品質チェックエラー：{e}")
 
     # --------------------------------
-    # チェック結果表示
+    # 品質チェック結果
     # --------------------------------
 
     current_quality_result = st.session_state.get(quality_key)
@@ -1614,97 +1697,168 @@ if saved_articles:
         st.markdown(current_quality_result)
 
         # --------------------------------
-        # 自動修正
+        # 保存済み記事の自動修正ループ
         # --------------------------------
 
         st.divider()
-        st.subheader("✍️ ボボによる自動修正")
+        st.subheader("🤖 保存済み記事の自動チェック・修正")
 
         st.caption(
-            "品質チェック結果をもとに、現在の編集内容を修正します。"
-            "修正後は保存前に内容を確認してください。"
+            "グミの品質チェックとボボの修正を最大3回まで繰り返します。"
         )
 
         if st.button(
-            "🛠️ この保存済み記事を自動修正",
-            key=f"saved_revision_button_{article_id}",
+            "🤖 自動チェック・修正を開始",
+            key=f"saved_auto_revision_button_{article_id}",
             use_container_width=True
         ):
 
+            current_article = edited_body
+            article_title = edited_title.strip()
+            quality_result = current_quality_result
+
+            revision_count = 0
+            approved = False
+
             try:
-                with st.spinner("ボボが記事を修正しています..."):
+                with st.spinner("グミが品質を確認しています..."):
 
-                    revised_article = revise_article(
-                        title=edited_title.strip(),
-                        body=edited_body,
-                        quality_result=current_quality_result,
-                        selected_item=None,
-                        article_type=saved_article_type
-                    )
+                    # 最初の判定
+                    approved = is_quality_approved(quality_result)
 
-                if not revised_article or not revised_article.strip():
-                    st.error("修正後の記事が空でした。")
+                    # 最大3回まで自動修正
+                    while not approved and revision_count < 3:
 
-                else:
+                        with st.spinner(
+                            f"ボボが記事を修正しています... "
+                            f"({revision_count + 1}/3)"
+                        ):
 
-                    revised_article = revised_article.strip()
+                            revised_article = revise_article(
+                                title=article_title,
+                                body=current_article,
+                                quality_result=quality_result,
+                                selected_item=None,
+                                article_type=saved_article_type
+                            )
 
-                    if saved_article_type == "アフィリエイト記事":
+                            if (
+                                not revised_article
+                                or not revised_article.strip()
+                            ):
+                                st.warning(
+                                    "修正後の記事を取得できなかったため停止しました。"
+                                )
+                                break
 
-                        revised_article = ensure_pr_disclosure(
-                            revised_article
-                        )
+                            revised_article = revised_article.strip()
 
-                        # 元のアフィリエイトリンクブロックを維持・再挿入
-                        if AFFILIATE_BLOCK_START in edited_body:
-                            affiliate_block = edited_body.split(
-                                AFFILIATE_BLOCK_START,
-                                1
-                            )[1]
+                            # アフィリエイト記事のPRとリンクを維持
+                            if saved_article_type == "アフィリエイト記事":
 
-                            if AFFILIATE_BLOCK_END in affiliate_block:
-                                affiliate_block = (
-                                    AFFILIATE_BLOCK_START
-                                    + affiliate_block.split(
-                                        AFFILIATE_BLOCK_END,
-                                        1
-                                    )[0]
-                                    + AFFILIATE_BLOCK_END
+                                revised_article = ensure_pr_disclosure(
+                                    revised_article
                                 )
 
-                                revised_article = (
-                                    revised_article.split(
+                                if AFFILIATE_BLOCK_START in edited_body:
+
+                                    affiliate_block = edited_body.split(
                                         AFFILIATE_BLOCK_START,
                                         1
-                                    )[0].rstrip()
-                                )
+                                    )[1]
 
-                                revised_article = (
-                                    revised_article
-                                    + "\n\n"
-                                    + affiliate_block
-                                )
+                                    if AFFILIATE_BLOCK_END in affiliate_block:
 
-                    st.session_state[pending_revision_key] = revised_article
+                                        affiliate_block = (
+                                            AFFILIATE_BLOCK_START
+                                            + affiliate_block.split(
+                                                AFFILIATE_BLOCK_END,
+                                                1
+                                            )[0]
+                                            + AFFILIATE_BLOCK_END
+                                        )
 
-                    st.session_state.pop(quality_key, None)
-                    st.session_state.pop(quality_body_key, None)
-                    st.session_state.pop(quality_title_key, None)
+                                        revised_article = (
+                                            revised_article.split(
+                                                AFFILIATE_BLOCK_START,
+                                                1
+                                            )[0].rstrip()
+                                        )
 
-                    st.success("ボボが記事を修正しました！")
-                    st.info(
-                        "修正内容が編集欄に反映されます。"
-                        "内容を確認し、もう一度品質チェックしてください。"
-                    )
-                    st.rerun()
+                                        revised_article += (
+                                            "\n\n" + affiliate_block
+                                        )
+
+                            current_article = revised_article
+                            revision_count += 1
+
+                        with st.spinner(
+                            "グミが修正後の記事を再チェックしています..."
+                        ):
+
+                            quality_result = check_article_quality(
+                                title=article_title,
+                                body=current_article,
+                                selected_item=None,
+                                article_type=saved_article_type
+                            )
+
+                            approved = is_quality_approved(
+                                quality_result
+                            )
+
+                # 結果をセッションに保存
+                st.session_state[pending_revision_key] = current_article
+
+                st.session_state[quality_key] = quality_result
+                st.session_state[quality_body_key] = current_article
+                st.session_state[quality_title_key] = article_title
+
+                st.session_state[auto_count_key] = revision_count
+                st.session_state[auto_approved_key] = approved
+                st.session_state[auto_result_key] = quality_result
+
+                st.success(
+                    f"自動チェック・修正が終了しました。修正回数：{revision_count}回"
+                )
+
+                st.rerun()
 
             except Exception as e:
-                st.error(f"自動修正エラー：{e}")
+                st.error(
+                    f"保存済み記事の自動修正エラー：{e}"
+                )
 
     elif current_quality_result:
         st.warning(
             "記事が変更されています。最新の編集内容を再チェックしてください。"
         )
+
+    # --------------------------------
+    # 自動修正回数・最終判定の表示
+    # --------------------------------
+
+    if auto_count_key in st.session_state:
+
+        st.divider()
+        st.subheader("📊 自動修正の実行結果")
+
+        st.metric(
+            "自動修正回数",
+            f"{st.session_state[auto_count_key]}回"
+        )
+
+        if st.session_state.get(auto_approved_key):
+            st.success("最終判定：公開推奨")
+        else:
+            st.warning(
+                "最終判定：人間による確認が必要です。"
+                "指摘内容を確認してください。"
+            )
+
+        if st.session_state.get(auto_result_key):
+            with st.expander("📋 自動修正後のグミの判定結果"):
+                st.markdown(st.session_state[auto_result_key])
 
     # --------------------------------
     # 記事更新・保存
@@ -1734,6 +1888,10 @@ if saved_articles:
                 st.session_state.pop(quality_body_key, None)
                 st.session_state.pop(quality_title_key, None)
 
+                st.session_state.pop(auto_count_key, None)
+                st.session_state.pop(auto_approved_key, None)
+                st.session_state.pop(auto_result_key, None)
+
                 st.success("記事を更新・保存しました！")
                 st.rerun()
 
@@ -1754,6 +1912,7 @@ if saved_articles:
 
 else:
     st.info("まだ保存された記事はありません。")
+
 
 
 st.divider()
