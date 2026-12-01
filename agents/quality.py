@@ -229,7 +229,40 @@ def detect_unverified_claims(article, item=None):
     for pattern, message in UNVERIFIED_CLAIM_PATTERNS:
         if re.search(pattern, article):
             warnings.append(message)
+    # --------------------------------------
+    # 断定・成果保証表現の強制検出
+    # --------------------------------------
 
+    guarantee_patterns = [
+        (
+            r"誰でも必ず",
+            "対象者を限定しない成果保証表現"
+        ),
+        (
+            r"絶対に.{0,20}(失敗|成功|損し|効果)",
+            "絶対的な保証表現"
+        ),
+        (
+            r"必ず.{0,30}(貯金|貯まる|稼げる|増える|減る|成功|効果)",
+            "根拠のない成果保証表現"
+        ),
+        (
+            r"確実に.{0,30}(貯金|貯まる|稼げる|増える|減る|成功|効果)",
+            "確実性を断定する成果保証表現"
+        ),
+        (
+            r"毎月\d[\d,]*万円.{0,20}(貯金|貯まる)",
+            "具体的な貯蓄成果の根拠が未確認"
+        ),
+        (
+            r"\d[\d,]*万円.{0,20}(必ず|絶対|確実に).{0,20}(貯金|貯まる|稼げる)",
+            "金額を伴う成果保証表現"
+        ),
+    ]
+
+    for pattern, message in guarantee_patterns:
+        if re.search(pattern, article):
+            warnings.append(message)
     info = get_product_info(item)
 
     if info:
