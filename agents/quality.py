@@ -160,11 +160,11 @@ UNVERIFIED_CLAIM_PATTERNS = [
         "保湿・水分効果の根拠が必要"
     ),
     (
-        r"速い立ち上がり|すぐに使える|急速に温まる|高速加熱|立ち上がりが早",
+        r"速い立ち上がり|すぐに使える|急速に温まる|高速加熱|立ち上がりが早|素早く.{0,15}(?:温ま|使用可能|使える)",
         "加熱時間の根拠が必要"
     ),
     (
-        r"短時間で|時短になる|素早くスタイリング|効率よく|時間を大幅に短縮",
+        r"短時間で|時短になる|時短につなが|素早くスタイリング|効率よく|時間を大幅に短縮|時間を短縮",
         "時間短縮効果の根拠が必要"
     ),
     (
@@ -176,12 +176,32 @@ UNVERIFIED_CLAIM_PATTERNS = [
         "重量・寸法の根拠が必要"
     ),
     (
-        r"初心者でも簡単|誰でも使いやすい|使いやすい設計",
+        r"初心者でも簡単|誰でも使いやすい|使いやすい設計|手になじみやすい",
         "使いやすさの根拠が必要"
     ),
     (
-        r"一度でしっかり|しっかりとクセを伸ばせ|確実に伸ばせ",
+        r"手が疲れにくい|疲れにくい設計|負担を感じにくい|持ちやすさにこだわ",
+        "使用感・負担軽減の根拠が必要"
+    ),
+    (
+        r"重バランス|重量バランス|バランスにこだわ",
+        "本体設計・重量バランスの根拠が必要"
+    ),
+    (
+        r"摩擦を軽減|摩擦を抑え|滑らかに滑る|スムーズなすべり|すべり心地",
+        "プレート性能・摩擦軽減の根拠が必要"
+    ),
+    (
+        r"一度でしっかり|しっかりとクセを伸ばせ|確実に伸ばせ|クセをしっかり伸ば",
         "スタイリング効果の根拠が必要"
+    ),
+    (
+        r"オーバードライを防|乾燥を防|髪の水分を守|髪への負担を抑",
+        "髪の乾燥・ダメージ抑制効果の根拠が必要"
+    ),
+    (
+        r"快適に使える|快適な使い心地|ストレスなく使える|使い心地が良い",
+        "使用感・快適性の根拠が必要"
     ),
     (
         r"おすすめです|おすすめできる|最適です|最適な商品",
@@ -245,8 +265,8 @@ def detect_unverified_claims(
                 warnings.append(message)
 
     # --------------------------------------
-    # 断定・成果保証表現の検出
-    # 一般記事・アフィリエイト記事の両方に適用
+    # 断定・成果保証表現
+    # 両方の記事に適用
     # --------------------------------------
 
     guarantee_patterns = [
@@ -301,9 +321,7 @@ def detect_unverified_claims(
                 "", "未確認", "未登録", "None", "0"
             )
 
-            # 価格が未確認でも、透明に説明している場合は警告しない
             if price_unknown and not is_transparent_price_notice(article):
-
                 if re.search(
                     r"\d[\d,]*円|税込\d[\d,]*円",
                     article
@@ -392,6 +410,9 @@ def get_evaluation_rules(article_type):
 ・アフィリエイトリンク付近にも広告表記
 ・読者に誤解を与える表現を禁止
 ・根拠のないランキングや推薦を禁止
+・使用感や疲れにくさを根拠なく断定しない
+・時短や効果を根拠なく断定しない
+・確認できない機能や仕様を創作しない
 
 【判定】
 
@@ -498,13 +519,8 @@ def check_article_quality(
     selected_item=None,
     article_type="一般記事"
 ):
-    # --------------------------------------
-    # 記事種類の判定
-    # --------------------------------------
-
     is_affiliate = article_type == "アフィリエイト記事"
 
-    # 一般記事では商品情報チェックを完全に対象外にする
     if is_affiliate:
         product_info = format_product_info(selected_item)
         product_verified = is_product_verified(selected_item)
@@ -515,14 +531,8 @@ def check_article_quality(
     else:
         product_info = "一般記事のため商品情報チェック対象外"
         product_verified = "対象外"
-
         disclosure_exists = "対象外"
         intro_disclosure_exists = "対象外"
-
-    # --------------------------------------
-    # 根拠確認表現の検出
-    # 記事種類を必ず渡す
-    # --------------------------------------
 
     detected_claims = detect_unverified_claims(
         body,
@@ -530,14 +540,9 @@ def check_article_quality(
         article_type=article_type
     )
 
-    # --------------------------------------
-    # 重大な問題
-    # --------------------------------------
-
     hard_issues = []
 
     if is_affiliate:
-
         if not selected_item:
             hard_issues.append(
                 "商品情報が登録されていません。"
@@ -557,10 +562,6 @@ def check_article_quality(
             hard_issues.append(
                 "記事冒頭500文字以内にPR・広告表記がありません。"
             )
-
-    # --------------------------------------
-    # AI品質チェック
-    # --------------------------------------
 
     prompt = f"""
 あなたはAI Affiliate Officeの品質担当「グミ」です。
@@ -604,6 +605,9 @@ def check_article_quality(
 ・記事の構成、読みやすさ、情報の正確性を評価する
 ・根拠のない性能や人気を断定している場合は減点する
 ・問題の重大度と点数を比例させる
+・プログラム検出問題を無視しない
+・検出された表現が本文に実在するか確認する
+・確認できない性能や使用感を事実として扱わない
 
 【一般記事についての特別ルール】
 
@@ -650,10 +654,6 @@ def check_article_quality(
     if not ai_result:
         ai_result = "品質チェック結果を取得できませんでした。"
 
-    # --------------------------------------
-    # AI採点取得
-    # --------------------------------------
-
     ai_score = extract_score(ai_result)
 
     if ai_score is None:
@@ -661,36 +661,23 @@ def check_article_quality(
 
     score_limit = 100
     forced_judgment = None
-
-    # --------------------------------------
-    # アフィリエイト記事のみ重大問題による制限
-    # --------------------------------------
+    guarantee_detected = False
 
     if is_affiliate:
-
-        # 商品未確認
         if not product_verified:
             score_limit = min(score_limit, 49)
             forced_judgment = "公開非推奨"
 
-        # PR表記不足
         if hard_issues:
             score_limit = min(score_limit, 49)
             forced_judgment = "公開非推奨"
 
-        # 根拠確認表現
-        # 重大問題ではない場合、最大79点
         if detected_claims:
             score_limit = min(score_limit, 79)
 
     else:
-        # --------------------------------------
-        # 一般記事は商品未確認による制限をしない
-        # --------------------------------------
-
         score_limit = 100
 
-        # 成果保証表現がある場合のみ制限
         guarantee_detected = any(
             "保証表現" in claim
             or "成果保証" in claim
@@ -701,15 +688,7 @@ def check_article_quality(
         if guarantee_detected:
             score_limit = min(score_limit, 79)
 
-    # --------------------------------------
-    # 最終点数
-    # --------------------------------------
-
     final_score = min(ai_score, score_limit)
-
-    # --------------------------------------
-    # 点数に基づく判定
-    # --------------------------------------
 
     if final_score < 60:
         final_judgment = "公開非推奨"
@@ -720,22 +699,12 @@ def check_article_quality(
     else:
         final_judgment = "公開推奨"
 
-    # 重大問題は強制的に公開非推奨
     if forced_judgment == "公開非推奨":
         final_judgment = "公開非推奨"
-
-    # --------------------------------------
-    # 根拠確認表現による判定制限
-    # アフィリエイト記事のみ
-    # --------------------------------------
 
     if is_affiliate and detected_claims and final_score >= 80:
         final_score = 79
         final_judgment = "修正後に公開推奨"
-
-    # --------------------------------------
-    # 結果の書き換え
-    # --------------------------------------
 
     ai_result = replace_score(
         ai_result,
@@ -747,14 +716,9 @@ def check_article_quality(
         final_judgment
     )
 
-    # --------------------------------------
-    # プログラム判定理由
-    # --------------------------------------
-
     notes = []
 
     if is_affiliate:
-
         if score_limit < 100:
             notes.append(
                 f"プログラムによる点数上限：{score_limit}点"
@@ -770,8 +734,6 @@ def check_article_quality(
             )
 
     else:
-
-        # 一般記事は商品情報関連の警告を出さない
         if detected_claims:
             notes.append(
                 "確認を推奨する表現："
@@ -835,11 +797,16 @@ def revise_article(
 
     is_affiliate = article_type == "アフィリエイト記事"
 
-    # 一般記事では商品情報を渡さない
     if is_affiliate:
         product_info = format_product_info(selected_item)
     else:
         product_info = "一般記事のため商品情報は対象外"
+
+    detected_claims = detect_unverified_claims(
+        body,
+        selected_item if is_affiliate else None,
+        article_type=article_type
+    )
 
     prompt = f"""
 あなたはAI Affiliate Officeの執筆担当「ボボ」です。
@@ -858,12 +825,16 @@ def revise_article(
 【品質チェック結果】
 {quality_result}
 
+【プログラムが検出した表現】
+{detected_claims}
+
 【現在の記事】
 {body}
 
 【修正ルール】
 
 ・指摘事項をすべて修正する
+・プログラムが検出した表現を必ず確認する
 ・未確認情報を削除する
 ・価格、口コミ、評価を創作しない
 ・人気、話題、売れ筋を根拠なく書かない
@@ -879,13 +850,33 @@ def revise_article(
 ・「こんにちは、ボボです」などの不要な挨拶を入れない
 ・記事本文のみを出力する
 
+【重要：商品性能の修正】
+
+公式情報や確認済み商品情報に根拠がない場合、
+以下のような断定表現を残さないこと。
+
+・手が疲れにくい
+・素早く温まる
+・立ち上がりが早い
+・時短につながる
+・摩擦を軽減する
+・ダメージを抑える
+・髪にツヤを与える
+・快適に使える
+・オーバードライを防ぐ
+
+根拠がない場合は、削除するか、
+確認できる事実だけを使った慎重な表現に変更する。
+
+確認できない仕様を推測で補わない。
+
 【一般記事の場合】
 
 商品を紹介する広告記事に変更しない。
 一般的な情報提供記事として修正する。
 商品登録がないことを理由に内容を削除しない。
 読者の疑問や悩みを解決する記事を維持する。
-成果保証や絶対的な断定表現を、根拠のある慎重な表現に修正する。
+成果保証や絶対的な断定表現を修正する。
 
 【アフィリエイト記事の場合】
 
@@ -895,6 +886,7 @@ def revise_article(
 元のアフィリエイトリンク、商品名、URLを
 勝手に変更しない。
 """
+
 
     revised_article = generate_with_fallback(
         prompt,
@@ -911,7 +903,6 @@ def revise_article(
     # --------------------------------------
 
     if original_affiliate_block:
-
         if AFFILIATE_BLOCK_START in revised_article:
             revised_article = revised_article.split(
                 AFFILIATE_BLOCK_START,
@@ -930,9 +921,7 @@ def revise_article(
     # --------------------------------------
 
     if is_affiliate:
-
         if not has_intro_disclosure(revised_article):
-
             revised_article = (
                 "※本記事にはアフィリエイト広告が含まれています。\n\n"
                 + revised_article.lstrip()
