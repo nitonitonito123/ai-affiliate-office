@@ -651,23 +651,26 @@ def check_article_quality(
         if detected_claims:
             score_limit = min(score_limit, 79)
 
-    # --------------------------------------
+        # --------------------------------------
     # 一般記事は商品未確認による制限をしない
     # --------------------------------------
 
-    else:
-    # 一般記事は商品情報による制限をしない
-    score_limit = 100
+      else:
+        score_limit = 100
 
-    # 断定・成果保証などの根拠確認表現があれば
-    # 公開推奨（80点以上）にしない
-    if detected_claims:
-        score_limit = 79
+        guarantee_detected = any(
+            "保証表現" in claim
+            or "成果保証" in claim
+            or "貯蓄成果" in claim
+            for claim in detected_claims
+        )
+
+        if guarantee_detected:
+            score_limit = 79
 
     # --------------------------------------
     # 最終点数
     # --------------------------------------
-
     final_score = min(ai_score, score_limit)
 
     # --------------------------------------
