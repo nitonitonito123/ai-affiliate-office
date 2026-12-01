@@ -1,3 +1,4 @@
+
 import os
 import re
 import streamlit as st
@@ -229,6 +230,7 @@ def detect_unverified_claims(article, item=None):
     for pattern, message in UNVERIFIED_CLAIM_PATTERNS:
         if re.search(pattern, article):
             warnings.append(message)
+
     # --------------------------------------
     # 断定・成果保証表現の強制検出
     # --------------------------------------
@@ -263,6 +265,7 @@ def detect_unverified_claims(article, item=None):
     for pattern, message in guarantee_patterns:
         if re.search(pattern, article):
             warnings.append(message)
+
     info = get_product_info(item)
 
     if info:
@@ -651,13 +654,14 @@ def check_article_quality(
         if detected_claims:
             score_limit = min(score_limit, 79)
 
+    else:
         # --------------------------------------
-    # 一般記事は商品未確認による制限をしない
-    # --------------------------------------
+        # 一般記事は商品未確認による制限をしない
+        # --------------------------------------
 
-      else:
         score_limit = 100
 
+        # 断定・成果保証表現がある場合のみ制限
         guarantee_detected = any(
             "保証表現" in claim
             or "成果保証" in claim
@@ -666,11 +670,12 @@ def check_article_quality(
         )
 
         if guarantee_detected:
-            score_limit = 79
+            score_limit = min(score_limit, 79)
 
     # --------------------------------------
     # 最終点数
     # --------------------------------------
+
     final_score = min(ai_score, score_limit)
 
     # --------------------------------------
@@ -742,6 +747,11 @@ def check_article_quality(
             notes.append(
                 "確認を推奨する表現："
                 + "、".join(detected_claims)
+            )
+
+        if guarantee_detected:
+            notes.append(
+                "成果保証表現を検出したため、点数上限を79点に設定"
             )
 
     if notes:
