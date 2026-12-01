@@ -127,6 +127,7 @@ def is_product_verified(item):
 
 # ==========================================
 # 根拠が必要な表現
+# アフィリエイト記事専用
 # ==========================================
 
 UNVERIFIED_CLAIM_PATTERNS = [
@@ -221,18 +222,31 @@ def is_transparent_price_notice(article):
 # 根拠確認表現の検出
 # ==========================================
 
-def detect_unverified_claims(article, item=None):
+def detect_unverified_claims(
+    article,
+    item=None,
+    article_type="一般記事"
+):
     warnings = []
 
     if not article:
         return warnings
 
-    for pattern, message in UNVERIFIED_CLAIM_PATTERNS:
-        if re.search(pattern, article):
-            warnings.append(message)
+    is_affiliate = article_type == "アフィリエイト記事"
 
     # --------------------------------------
-    # 断定・成果保証表現の強制検出
+    # 商品に関する根拠チェック
+    # アフィリエイト記事だけに適用
+    # --------------------------------------
+
+    if is_affiliate:
+        for pattern, message in UNVERIFIED_CLAIM_PATTERNS:
+            if re.search(pattern, article):
+                warnings.append(message)
+
+    # --------------------------------------
+    # 断定・成果保証表現の検出
+    # 一般記事・アフィリエイト記事の両方に適用
     # --------------------------------------
 
     guarantee_patterns = [
@@ -245,11 +259,15 @@ def detect_unverified_claims(article, item=None):
             "絶対的な保証表現"
         ),
         (
-            r"必ず.{0,30}(貯金|貯まる|稼げる|増える|減る|成功|効果)",
+            r"必ず.{0,30}(貯金|貯まる|稼げる|増える|減る|成功|効果|お金を残|家計を改善|節約でき)",
             "根拠のない成果保証表現"
         ),
         (
-            r"確実に.{0,30}(貯金|貯まる|稼げる|増える|減る|成功|効果)",
+            r"確実に.{0,30}(貯金|貯まる|稼げる|増える|減る|成功|効果|お金を残|家計を改善|節約でき|支出を減|貯蓄|資産を増)",
+            "確実性を断定する成果保証表現"
+        ),
+        (
+            r"確実な.{0,20}(家計の改善|節約効果|貯蓄成果|成果につなが)",
             "確実性を断定する成果保証表現"
         ),
         (
@@ -266,52 +284,57 @@ def detect_unverified_claims(article, item=None):
         if re.search(pattern, article):
             warnings.append(message)
 
-    info = get_product_info(item)
+    # --------------------------------------
+    # 商品情報の確認
+    # アフィリエイト記事だけに適用
+    # --------------------------------------
 
-    if info:
-        price = str(info.get("price", "未確認"))
-        review_count = str(info.get("review_count", "未確認"))
-        review_average = str(info.get("review_average", "未確認"))
+    if is_affiliate:
+        info = get_product_info(item)
 
-        price_unknown = price in (
-            "", "未確認", "未登録", "None", "0"
-        )
+        if info:
+            price = str(info.get("price", "未確認"))
+            review_count = str(info.get("review_count", "未確認"))
+            review_average = str(info.get("review_average", "未確認"))
 
-        # 価格が未確認でも、透明に説明している場合は警告しない
-        if price_unknown and not is_transparent_price_notice(article):
+            price_unknown = price in (
+                "", "未確認", "未登録", "None", "0"
+            )
 
-            # 具体的な価格を記載している場合のみ警告
-            if re.search(
-                r"\d[\d,]*円|税込\d[\d,]*円",
+            # 価格が未確認でも、透明に説明している場合は警告しない
+            if price_unknown and not is_transparent_price_notice(article):
+
+                if re.search(
+                    r"\d[\d,]*円|税込\d[\d,]*円",
+                    article
+                ):
+                    warnings.append(
+                        "価格情報が未確認なのに具体的価格を記載"
+                    )
+
+            reviews_unknown = review_count in (
+                "", "未確認", "未登録", "None", "0"
+            )
+
+            if reviews_unknown and re.search(
+                r"口コミが多い|レビューが多い|口コミで|レビューで|評判が良い|高評価",
                 article
             ):
                 warnings.append(
-                    "価格情報が未確認なのに具体的価格を記載"
+                    "口コミ・評判の根拠が未確認"
                 )
 
-        reviews_unknown = review_count in (
-            "", "未確認", "未登録", "None", "0"
-        )
-
-        if reviews_unknown and re.search(
-            r"口コミが多い|レビューが多い|口コミで|レビューで|評判が良い|高評価",
-            article
-        ):
-            warnings.append(
-                "口コミ・評判の根拠が未確認"
+            rating_unknown = review_average in (
+                "", "未確認", "未登録", "None", "0"
             )
 
-        rating_unknown = review_average in (
-            "", "未確認", "未登録", "None", "0"
-        )
-
-        if rating_unknown and re.search(
-            r"評価が高い|高評価|星[0-9]|評価[0-9.]+",
-            article
-        ):
-            warnings.append(
-                "商品評価が未確認"
-            )
+            if rating_unknown and re.search(
+                r"評価が高い|高評価|星[0-9]|評価[0-9.]+",
+                article
+            ):
+                warnings.append(
+                    "商品評価が未確認"
+                )
 
     return list(dict.fromkeys(warnings))
 
@@ -405,6 +428,7 @@ def get_evaluation_rules(article_type):
 ・情報の正確性、実用性、読みやすさを重視する
 ・一般的な選び方や知識を説明する記事に対して、
   商品未登録を理由に減点しない
+・成果保証や絶対的な断定表現を避ける
 ・根拠確認が必要な表現は、内容と文脈を確認して評価する
 ・「おすすめ」という単語だけで重大な問題にしない
 ・一般的な説明や注意点を、アフィリエイト記事の基準で
@@ -497,11 +521,13 @@ def check_article_quality(
 
     # --------------------------------------
     # 根拠確認表現の検出
+    # 記事種類を必ず渡す
     # --------------------------------------
 
     detected_claims = detect_unverified_claims(
         body,
-        selected_item if is_affiliate else None
+        selected_item if is_affiliate else None,
+        article_type=article_type
     )
 
     # --------------------------------------
@@ -589,8 +615,11 @@ def check_article_quality(
 一般的な情報記事として、読者に役立つ内容か、
 正確性、文章構成、読みやすさを評価する。
 
-一般記事では、根拠確認が必要な表現がある場合も、
-それだけで極端な減点をしない。
+一般記事では、商品向けの性能・人気・口コミチェックを
+適用しない。
+
+成果保証や絶対的な断定表現はチェックするが、
+警告だけで極端な減点をしない。
 
 【出力形式】
 
@@ -661,7 +690,7 @@ def check_article_quality(
 
         score_limit = 100
 
-        # 断定・成果保証表現がある場合のみ制限
+        # 成果保証表現がある場合のみ制限
         guarantee_detected = any(
             "保証表現" in claim
             or "成果保証" in claim
@@ -856,6 +885,7 @@ def revise_article(
 一般的な情報提供記事として修正する。
 商品登録がないことを理由に内容を削除しない。
 読者の疑問や悩みを解決する記事を維持する。
+成果保証や絶対的な断定表現を、根拠のある慎重な表現に修正する。
 
 【アフィリエイト記事の場合】
 
