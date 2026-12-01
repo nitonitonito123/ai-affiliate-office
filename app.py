@@ -993,6 +993,161 @@ if st.session_state.get("quality_time") is not None:
         f"{st.session_state['quality_time']:.1f}秒"
     )
 
+# --------------------------------
+# 自動品質チェック・修正ループ
+# --------------------------------
+
+def is_quality_approved(result):
+    """品質チェック結果が公開推奨か判定する"""
+    if not result:
+        return False
+
+    for line in result.splitlines():
+        if "総合判定" in line:
+            if (
+                "公開推奨" in line
+                and "修正後" not in line
+                and "公開非推奨" not in line
+            ):
+                return True
+
+    return False
+
+
+if st.session_state.get("generated_article"):
+
+    st.divider()
+    st.subheader("🤖 自動品質チェック・修正")
+
+    st.caption(
+        "グミの品質チェックとボボの修正を最大3回まで自動で繰り返します。"
+    )
+
+    if st.button(
+        "🤖 自動チェック・修正を開始",
+        use_container_width=True
+    ):
+
+        current_article = st.session_state["generated_article"]
+
+        selected_item = st.session_state.get(
+            "generated_selected_item"
+        )
+
+        article_title = next(
+            (
+                line.strip()
+                for line in current_article.splitlines()
+                if line.strip()
+            ),
+            "記事"
+        )
+
+        revision_count = 0
+        approved = False
+        quality_result = ""
+        start_time = time.perf_counter()
+
+        try:
+            with st.spinner(
+                "グミが品質をチェックしています..."
+            ):
+
+                # 最初の品質チェック
+                quality_result = check_article_quality(
+                    title=article_title,
+                    body=current_article,
+                    selected_item=selected_item
+                )
+
+                approved = is_quality_approved(
+                    quality_result
+                )
+
+                # 最大3回まで修正と再チェック
+                while not approved and revision_count < 3:
+
+                    with st.spinner(
+                        f"ボボが記事を修正しています... "
+                        f"({revision_count + 1}/3)"
+                    ):
+
+                        revised_article = revise_article(
+                            title=article_title,
+                            body=current_article,
+                            quality_result=quality_result,
+                            selected_item=selected_item
+                        )
+
+                        if not revised_article or not revised_article.strip():
+                            st.warning(
+                                "修正後の記事を取得できませんでした。"
+                            )
+                            break
+
+                        current_article = revised_article
+                        revision_count += 1
+
+                    with st.spinner(
+                        "グミが修正後の記事を再チェックしています..."
+                    ):
+
+                        quality_result = check_article_quality(
+                            title=article_title,
+                            body=current_article,
+                            selected_item=selected_item
+                        )
+
+                        approved = is_quality_approved(
+                            quality_result
+                        )
+
+                    if approved:
+                        break
+
+            # 結果を保存
+            st.session_state["generated_article"] = current_article
+            st.session_state["quality_result"] = quality_result
+            st.session_state["auto_quality_revision_count"] = revision_count
+            st.session_state["auto_quality_approved"] = approved
+            st.session_state["quality_time"] = (
+                time.perf_counter() - start_time
+            )
+
+            if approved:
+                st.success(
+                    f"公開推奨になりました！ "
+                    f"修正回数：{revision_count}回"
+                )
+            else:
+                st.warning(
+                    f"自動修正を終了しました。修正回数："
+                    f"{revision_count}回。最終結果を人間が確認してください。"
+                )
+
+            st.rerun()
+
+        except Exception as e:
+            st.error(
+                f"自動品質チェック中にエラーが発生しました：{e}"
+            )
+
+    # 自動チェック結果の表示
+    if st.session_state.get("auto_quality_approved") is not None:
+
+        if st.session_state["auto_quality_approved"]:
+            st.success("最終判定：公開推奨")
+        else:
+            st.warning("最終判定：人間による確認が必要です")
+
+        st.write(
+            "自動修正回数：",
+            st.session_state.get(
+                "auto_quality_revision_count", 0
+            ),
+            "回"
+        )
+
 
 # --------------------------------
 # グミのチェック結果表示
