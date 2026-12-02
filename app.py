@@ -1563,10 +1563,10 @@ if saved_articles:
     }
 
     selected_title = st.selectbox(
-        "編集する記事を選択",
-        list(article_options.keys()),
-        key="saved_article_selector"
-    )
+    "編集する記事を選択",
+    list(article_options.keys()),
+    key="saved_article_selector_saved_articles"
+)
 
     selected_article = article_options[selected_title]
     article_id = selected_article["id"]
