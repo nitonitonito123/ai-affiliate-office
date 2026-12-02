@@ -1,4 +1,3 @@
-
 import time
 import streamlit as st
 from database import (
@@ -8,7 +7,7 @@ from database import (
     add_task,
     update_task_status,
     add_article,
-    update_article
+    update_article,
 )
 from google import genai
 from agents.team import STAFF
@@ -18,27 +17,20 @@ from agents.quality import check_article_quality, revise_article
 
 
 # --------------------------------
-# ページ設定
+# ページ設定・初期化
 # --------------------------------
 
 st.set_page_config(
     page_title="AI Affiliate Office",
     page_icon="🤖",
-    layout="wide"
+    layout="wide",
 )
-
 init_db()
-
-
-# --------------------------------
-# セッション状態の初期化
-# --------------------------------
 
 DEFAULT_SESSION = {
     "selected_rakuten_item": None,
     "article_revision": 0,
 }
-
 for key, value in DEFAULT_SESSION.items():
     if key not in st.session_state:
         st.session_state[key] = value
@@ -68,52 +60,67 @@ A8_PRODUCTS = {
 
 
 # --------------------------------
-# 商品情報の確認状態管理
-# --------------------------------
-
-def get_product_source(item):
-    if not item:
-        return "商品情報なし"
-
-    if item.get("is_demo"):
-        return "デモ商品"
-
-    return item.get("source_type", "手動登録")
-
-
-def is_product_verified(item):
-    if not item:
-        return False
-
-    if item.get("is_demo", False):
-        return False
-
-    if item.get("verification_status") != "確認済み":
-        return False
-
-    product_url = (item.get("url") or "").strip()
-    affiliate_url = (item.get("affiliate_url") or "").strip()
-
-    return bool(product_url and affiliate_url)
-
-
-# --------------------------------
-# アフィリエイトリンク自動挿入
+# 共通関数
 # --------------------------------
 
 AFFILIATE_BLOCK_START = "<!-- AFFILIATE_BLOCK_START -->"
 AFFILIATE_BLOCK_END = "<!-- AFFILIATE_BLOCK_END -->"
-
 PR_DISCLOSURE = "※本記事にはアフィリエイト広告が含まれています。"
+
+
+def normalize_product_info(item):
+    """DBから取得した商品情報を辞書に統一する。"""
+    if not item:
+        return None
+
+    if isinstance(item, dict):
+        return dict(item)
+
+    # JSONBは通常dictで返る。文字列JSONも念のため処理する。
+    if isinstance(item, str):
+        import json
+        try:
+            parsed = json.loads(item)
+            return parsed if isinstance(parsed, dict) else None
+        except (TypeError, ValueError):
+            return None
+
+    return None
+
+
+def get_product_source(item):
+    if not item:
+        return "商品情報なし"
+    if item.get("is_demo"):
+        return "デモ商品"
+    return item.get("source_type", "手動登録")
+
+
+def is_product_verified(item):
+    """商品情報・URL・本人確認のすべてが揃った場合のみTrue。"""
+    item = normalize_product_info(item)
+    if not item or item.get("is_demo", False):
+        return False
+    if item.get("verification_status") != "確認済み":
+        return False
+    if not item.get("verified_by_user", False):
+        return False
+
+    product_url = (item.get("url") or "").strip()
+    affiliate_url = (item.get("affiliate_url") or "").strip()
+    return bool(product_url and affiliate_url)
 
 
 def insert_affiliate_link(article, item):
     if not article or not item:
         return article
 
-    affiliate_url = (item.get("affiliate_url") or "").strip()
-    product_name = (item.get("name") or "おすすめ商品").strip()
+    item = normalize_product_info(item)
+    if not item:
+        return article
 
+    affiliate_url = (item.get("affiliate_url") or "").strip()
+    product_name = (item.get("name") or "紹介商品").strip()
     if not affiliate_url:
         return article
 
@@ -122,19 +129,11 @@ def insert_affiliate_link(article, item):
         article = article.split(AFFILIATE_BLOCK_START, 1)[0].rstrip()
 
     # 旧方式のリンクブロックも削除
-    for old_heading in (
-        "## 商品ページはこちら",
-        "## 気になる方はこちら"
-    ):
+    for old_heading in ("## 商品ページはこちら", "## 気になる方はこちら"):
         if old_heading in article:
             article = article.split(old_heading, 1)[0].rstrip()
 
-    # 冒頭500文字以内にPR表記を設置
-    if not any(
-        word in article[:500]
-        for word in ["PR", "広告", "アフィリエイト広告", "プロモーション"]
-    ):
-        article = PR_DISCLOSURE + "\n\n" + article.lstrip()
+    article = ensure_pr_disclosure(article)
 
     link_block = f"""{AFFILIATE_BLOCK_START}
 ## 気になる方はこちら
@@ -147,7 +146,6 @@ def insert_affiliate_link(article, item):
 
 ※本記事にはアフィリエイト広告が含まれています。
 {AFFILIATE_BLOCK_END}"""
-
     return article.rstrip() + "\n\n" + link_block
 
 
@@ -159,28 +157,124 @@ def has_affiliate_link_block(article):
     )
 
 
+def extract_affiliate_block(article):
+    """記事末尾のアフィリエイトブロックをそのまま取り出す。"""
+    if not article or AFFILIATE_BLOCK_START not in article:
+        return ""
+    tail = article.split(AFFILIATE_BLOCK_START, 1)[1]
+    if AFFILIATE_BLOCK_END not in tail:
+        return ""
+    return AFFILIATE_BLOCK_START + tail.split(AFFILIATE_BLOCK_END, 1)[0] + AFFILIATE_BLOCK_END
+
+
 def ensure_pr_disclosure(article):
     if not article:
         return article
-
     if not any(
         word in article[:500]
-        for word in ["PR", "広告", "アフィリエイト広告", "プロモーション"]
+        for word in ("PR", "広告", "アフィリエイト広告", "プロモーション")
     ):
         return PR_DISCLOSURE + "\n\n" + article.lstrip()
-
     return article
 
 
 def get_article_title(body, fallback="無題の記事"):
     if not body:
         return fallback
-
     for line in body.splitlines():
         if line.strip():
             return line.lstrip("# ").strip()
-
     return fallback
+
+
+def detect_article_type(body):
+    if (
+        AFFILIATE_BLOCK_START in (body or "")
+        or "アフィリエイト広告" in (body or "")
+        or "アフィリエイトリンク" in (body or "")
+    ):
+        return "アフィリエイト記事"
+    return "一般記事"
+
+
+def clear_generated_session():
+    for key in (
+        "generated_article",
+        "generated_article_type",
+        "generated_selected_item",
+        "quality_result",
+        "original_generated_article",
+        "previous_quality_result",
+        "generation_time",
+        "quality_time",
+        "revision_time",
+        "auto_quality_revision_count",
+        "auto_quality_approved",
+    ):
+        st.session_state.pop(key, None)
+    st.session_state["article_revision"] = 0
+
+
+def clear_saved_quality_state(article_id):
+    for prefix in (
+        "saved_quality_",
+        "saved_quality_body_",
+        "saved_quality_title_",
+        "pending_saved_revision_",
+        "saved_auto_revision_count_",
+        "saved_auto_approved_",
+        "saved_auto_result_",
+    ):
+        st.session_state.pop(f"{prefix}{article_id}", None)
+
+
+def is_quality_approved(result):
+    """公開推奨で、根拠確認事項・プログラム警告が残っていない場合のみ承認。"""
+    if not result:
+        return False
+
+    verdict_approved = any(
+        "総合判定" in line
+        and "公開推奨" in line
+        and "修正後" not in line
+        and "公開非推奨" not in line
+        for line in result.splitlines()
+    )
+    if not verdict_approved:
+        return False
+
+    empty_markers = (
+        "なし", "特になし", "該当なし", "問題なし", "検出されませんでした",
+        "確認事項はありません", "該当する表現はありません",
+    )
+
+    lines = result.splitlines()
+    target_sections = ("【根拠確認が必要な表現】", "【プログラムによる判定】")
+    for section_name in target_sections:
+        try:
+            start = next(i for i, line in enumerate(lines) if section_name in line) + 1
+        except StopIteration:
+            continue
+
+        section_lines = []
+        for line in lines[start:]:
+            if line.strip().startswith("【"):
+                break
+            if line.strip():
+                section_lines.append(line.strip())
+
+        section_text = " ".join(section_lines).strip()
+        if not section_text:
+            continue
+
+        normalized = section_text.lstrip("・-＊* ").strip()
+        if any(normalized.startswith(marker) for marker in empty_markers):
+            continue
+
+        # 空欄・「なし」以外の説明や箇条書きが残っていれば、保守的に未承認とする。
+        return False
+
+    return True
 
 
 # --------------------------------
@@ -188,42 +282,31 @@ def get_article_title(body, fallback="無題の記事"):
 # --------------------------------
 
 if st.session_state.pop("apply_selected_item_to_topic", False):
-    selected_item = st.session_state.get("selected_rakuten_item")
-
-    if selected_item:
-        st.session_state["topic_input"] = selected_item.get("name", "")
+    selected_item_for_topic = st.session_state.get("selected_rakuten_item")
+    if selected_item_for_topic:
+        st.session_state["topic_input"] = selected_item_for_topic.get("name", "")
 
 
 # --------------------------------
-# タイトル
+# タイトル・スタッフ表示
 # --------------------------------
 
 st.title("🤖 AI Affiliate Office")
 st.caption("6人のAIスタッフと運営するアフィリエイト事務所")
-
-
-# --------------------------------
-# AIスタッフ表示
-# --------------------------------
-
 st.header("👥 AIスタッフ")
 
 if isinstance(STAFF, dict):
     staff_items = list(STAFF.items())
 else:
     staff_items = [
-        (
-            item.get("name", f"スタッフ{i + 1}"),
-            item
-        ) if isinstance(item, dict)
+        (item.get("name", f"スタッフ{i + 1}"), item)
+        if isinstance(item, dict)
         else (str(item), {})
         for i, item in enumerate(STAFF)
     ]
 
 staff_names = [str(name) for name, _ in staff_items]
-
 cols = st.columns(3)
-
 for i, (name, info) in enumerate(staff_items):
     if isinstance(info, dict):
         description = (
@@ -234,7 +317,6 @@ for i, (name, info) in enumerate(staff_items):
         )
     else:
         description = str(info)
-
     with cols[i % 3]:
         st.info(f"**{name}**\n\n{description}")
 
@@ -246,28 +328,19 @@ st.divider()
 # --------------------------------
 
 st.header("📊 ダッシュボード")
-
 tasks = get_tasks()
 articles = get_articles()
-
 total_tasks = len(tasks)
-completed_tasks = sum(
-    1 for task in tasks
-    if task["status"] == "完了"
-)
-total_articles = len(articles)
-
+completed_tasks = sum(1 for task in tasks if task["status"] == "完了")
 col1, col2, col3 = st.columns(3)
-
 col1.metric("登録タスク", total_tasks)
 col2.metric("完了タスク", completed_tasks)
-col3.metric("保存済み記事", total_articles)
-
+col3.metric("保存済み記事", len(articles))
 st.divider()
 
 
 # --------------------------------
-# タスク登録
+# タスク管理
 # --------------------------------
 
 st.header("📝 タスク管理")
@@ -277,63 +350,37 @@ with st.form("task_form"):
     task_title = st.text_input("タスク名")
     task_staff = st.selectbox("担当スタッフ", staff_names)
     task_details = st.text_area("タスクの詳細")
+    task_priority = st.selectbox("優先度", ["高", "中", "低"], index=1)
+    task_submit = st.form_submit_button("タスクを登録", use_container_width=True)
 
-    task_priority = st.selectbox(
-        "優先度",
-        ["高", "中", "低"],
-        index=1
-    )
-
-    task_submit = st.form_submit_button(
-        "タスクを登録",
-        use_container_width=True
-    )
-
-    if task_submit:
-        if task_title.strip():
-            add_task(
-                task_title.strip(),
-                task_staff,
-                task_details.strip(),
-                task_priority
-            )
-            st.success("タスクを登録しました！")
-            st.rerun()
-        else:
-            st.warning("タスク名を入力してください。")
-
-
-# --------------------------------
-# タスク一覧
-# --------------------------------
+if task_submit:
+    if task_title.strip():
+        add_task(task_title.strip(), task_staff, task_details.strip(), task_priority)
+        st.success("タスクを登録しました！")
+        st.rerun()
+    else:
+        st.warning("タスク名を入力してください。")
 
 st.subheader("📋 登録済みタスク")
-
 tasks = get_tasks()
-
 if tasks:
     for task in tasks:
         with st.expander(task["title"]):
             st.write(f"担当：{task['staff']}")
             st.write(f"優先度：{task['priority']}")
-
             if task.get("details"):
                 st.write(f"詳細：{task['details']}")
-
             status_options = ["未着手", "進行中", "完了"]
-            current_status = task["status"]
-
+            current_status = task.get("status", "未着手")
             if current_status not in status_options:
                 current_status = "未着手"
-
             new_status = st.selectbox(
                 "進捗状況",
                 status_options,
                 index=status_options.index(current_status),
-                key=f"task_status_{task['id']}"
+                key=f"task_status_{task['id']}",
             )
-
-            if new_status != task["status"]:
+            if new_status != task.get("status"):
                 update_task_status(task["id"], new_status)
                 st.rerun()
 else:
@@ -343,39 +390,28 @@ st.divider()
 
 
 # --------------------------------
-# AI記事生成
+# AI記事生成・記事種類
 # --------------------------------
 
 st.header("✍️ AI記事生成")
 st.caption("ボボが記事の下書きを作成します。")
 
-
-# --------------------------------
-# 記事の種類
-# --------------------------------
-
 article_type = st.radio(
     "記事の種類",
     ["一般記事", "アフィリエイト記事"],
     horizontal=True,
-    key="article_type"
+    key="article_type",
 )
 
 if article_type == "一般記事":
-    st.info(
-        "📘 一般記事：節約・暮らし・知識など、"
-        "読者に役立つ情報を中心に作成します。"
-    )
+    st.info("📘 一般記事：節約・暮らし・知識など、読者に役立つ情報を中心に作成します。")
 else:
-    st.info(
-        "🛒 アフィリエイト記事：商品情報をもとに、"
-        "特徴・メリット・注意点を紹介する記事を作成します。"
-    )
+    st.info("🛒 アフィリエイト記事：商品情報をもとに、特徴・メリット・注意点を紹介します。")
 
 topic = st.text_input(
     "記事のテーマ",
     placeholder="例：初心者におすすめの節約方法",
-    key="topic_input"
+    key="topic_input",
 )
 
 
@@ -383,47 +419,30 @@ topic = st.text_input(
 # 選択中の商品表示・確認
 # --------------------------------
 
-selected_item = st.session_state.get("selected_rakuten_item")
+selected_item = normalize_product_info(st.session_state.get("selected_rakuten_item"))
 
 if selected_item:
     st.subheader("🛒 選択中の商品")
-
     st.write(f"商品名：{selected_item.get('name', '未取得')}")
     st.write(f"商品情報の取得元：{get_product_source(selected_item)}")
 
     if selected_item.get("is_demo"):
-        st.error(
-            "この商品はテスト用データです。"
-            "記事作成・保存には使用できません。"
-        )
-
+        st.error("この商品はテスト用データです。記事作成・保存には使用できません。")
     elif is_product_verified(selected_item):
         st.success("商品情報：確認済み")
-        st.caption(
-            "商品ページURL・アフィリエイトURLの両方が登録されています。"
-        )
-
+        st.caption("商品ページURL・アフィリエイトURL・ユーザー確認が揃っています。")
     else:
-        st.warning("商品情報：未確認、または必要なURLが不足しています。")
-
+        st.warning("商品情報：未確認、または必要な情報が不足しています。")
         product_url = (selected_item.get("url") or "").strip()
         affiliate_url = (selected_item.get("affiliate_url") or "").strip()
 
         if product_url:
-            st.link_button(
-                "通常の商品ページを開いて確認する",
-                product_url,
-                use_container_width=True
-            )
+            st.link_button("通常の商品ページを開いて確認する", product_url, use_container_width=True)
         else:
             st.error("通常の商品ページURLが登録されていません。")
 
         if affiliate_url:
-            st.link_button(
-                "アフィリエイトURLを開いて確認する",
-                affiliate_url,
-                use_container_width=True
-            )
+            st.link_button("アフィリエイトURLを開いて確認する", affiliate_url, use_container_width=True)
         else:
             st.error("アフィリエイトURLが登録されていません。")
 
@@ -431,32 +450,26 @@ if selected_item:
             confirm_product = st.checkbox(
                 "商品名・価格・販売ショップ・商品ページが一致していることを確認しました。"
             )
-
             verify_submit = st.form_submit_button(
                 "✅ 商品情報を確認済みにする",
-                use_container_width=True
+                use_container_width=True,
             )
 
-            if verify_submit:
-                if not product_url:
-                    st.error("商品ページURLがないため確認済みにできません。")
-                elif not affiliate_url:
-                    st.error("アフィリエイトURLがないため確認済みにできません。")
-                elif not confirm_product:
-                    st.warning("商品情報を確認したことをチェックしてください。")
-                else:
-                    selected_item["verification_status"] = "確認済み"
-                    selected_item["verified_by_user"] = True
+        if verify_submit:
+            if not product_url:
+                st.error("商品ページURLがないため確認済みにできません。")
+            elif not affiliate_url:
+                st.error("アフィリエイトURLがないため確認済みにできません。")
+            elif not confirm_product:
+                st.warning("商品情報を確認したことをチェックしてください。")
+            else:
+                selected_item["verification_status"] = "確認済み"
+                selected_item["verified_by_user"] = True
+                st.session_state["selected_rakuten_item"] = selected_item
+                st.success("商品情報を確認済みにしました！")
+                st.rerun()
 
-                    st.session_state["selected_rakuten_item"] = selected_item
-
-                    st.success("商品情報を確認済みにしました！")
-                    st.rerun()
-
-    if st.button(
-        "選択した商品を解除する",
-        key="remove_selected_product"
-    ):
+    if st.button("選択した商品を解除する", key="remove_selected_product"):
         st.session_state["selected_rakuten_item"] = None
         st.rerun()
 
@@ -466,51 +479,26 @@ if selected_item:
 # --------------------------------
 
 st.subheader("🎯 A8.net 提携商品")
-st.caption(
-    "提携済み商品を選択すると、商品名とアフィリエイトURLを自動設定します。"
-)
+st.caption("提携済み商品を選択すると、商品名とアフィリエイトURLを自動設定します。")
 
 a8_product_name = st.selectbox(
     "紹介するA8商品を選択",
     list(A8_PRODUCTS.keys()),
-    key="a8_product_select"
+    key="a8_product_select",
 )
-
 a8_product = A8_PRODUCTS[a8_product_name]
-
 st.write(f"選択商品：**{a8_product['name']}**")
-
-st.link_button(
-    "🔗 アフィリエイトリンクを確認",
-    a8_product["affiliate_url"],
-    use_container_width=True
-)
+st.link_button("🔗 アフィリエイトリンクを確認", a8_product["affiliate_url"], use_container_width=True)
 
 with st.form("a8_product_register_form"):
-
     a8_official_url = st.text_input(
         "公式・通常の商品ページURL",
         placeholder="商品の公式ページURLを入力してください",
-        help="アフィリエイトURLではなく、商品そのものを確認できるページを入力してください。"
+        help="アフィリエイトURLではなく、商品そのものを確認できるページを入力してください。",
     )
-
-    a8_price = st.number_input(
-        "現在の商品価格（円）",
-        min_value=0,
-        value=0,
-        step=500,
-        help="商品ページで確認した価格を入力してください。"
-    )
-
-    a8_shop = st.text_input(
-        "販売ショップ名",
-        value="Re・De公式ショップ"
-    )
-
-    a8_register = st.form_submit_button(
-        "📦 このA8商品を記事作成に設定",
-        use_container_width=True
-    )
+    a8_price = st.number_input("現在の商品価格（円）", min_value=0, value=0, step=500)
+    a8_shop = st.text_input("販売ショップ名", value="Re・De公式ショップ")
+    a8_register = st.form_submit_button("📦 このA8商品を記事作成に設定", use_container_width=True)
 
 if a8_register:
     if not a8_official_url.strip():
@@ -528,14 +516,10 @@ if a8_register:
             "is_demo": False,
             "source_type": a8_product["source_type"],
             "verification_status": "未確認",
-            "verified_by_user": False
+            "verified_by_user": False,
         }
-
         st.session_state["apply_selected_item_to_topic"] = True
-
-        st.success(
-            f"{a8_product['name']}を記事作成に設定しました！"
-        )
+        st.success(f"{a8_product['name']}を記事作成に設定しました！")
         st.rerun()
 
 
@@ -544,59 +528,21 @@ if a8_register:
 # --------------------------------
 
 st.subheader("📝 商品情報の手動登録")
-st.caption(
-    "楽天APIが利用できない場合も、商品情報を入力して紹介記事を作成できます。"
-    "登録直後は未確認として扱います。"
-)
+st.caption("楽天APIが利用できない場合も、商品情報を入力して紹介記事を作成できます。登録直後は未確認です。")
 
 with st.form("manual_product_form"):
-    manual_name = st.text_input(
-        "商品名",
-        placeholder="例：ワイヤレスイヤホン"
-    )
-
-    manual_price = st.number_input(
-        "販売価格（円）",
-        min_value=0,
-        value=0,
-        step=100
-    )
-
-    manual_shop = st.text_input(
-        "販売ショップ",
-        placeholder="例：〇〇ショップ"
-    )
-
-    manual_review = st.number_input(
-        "商品評価（未確認の場合は0）",
-        min_value=0.0,
-        max_value=5.0,
-        value=0.0,
-        step=0.1
-    )
-
-    manual_review_count = st.number_input(
-        "口コミ件数（未確認の場合は0）",
-        min_value=0,
-        value=0,
-        step=1
-    )
-
-    manual_url = st.text_input(
-        "商品ページURL",
-        placeholder="https://..."
-    )
-
+    manual_name = st.text_input("商品名", placeholder="例：ワイヤレスイヤホン")
+    manual_price = st.number_input("販売価格（円）", min_value=0, value=0, step=100)
+    manual_shop = st.text_input("販売ショップ", placeholder="例：〇〇ショップ")
+    manual_review = st.number_input("商品評価（未確認の場合は0）", min_value=0.0, max_value=5.0, value=0.0, step=0.1)
+    manual_review_count = st.number_input("口コミ件数（未確認の場合は0）", min_value=0, value=0, step=1)
+    manual_url = st.text_input("商品ページURL", placeholder="https://...")
     manual_affiliate_url = st.text_input(
         "アフィリエイトURL",
         placeholder="https://...",
-        help="ASPなどで発行したアフィリエイト専用URLを入力します。"
+        help="ASPなどで発行したアフィリエイト専用URLを入力します。",
     )
-
-    manual_submit = st.form_submit_button(
-        "📦 この商品を記事作成に設定する",
-        use_container_width=True
-    )
+    manual_submit = st.form_submit_button("📦 この商品を記事作成に設定する", use_container_width=True)
 
 if manual_submit:
     if not manual_name.strip():
@@ -618,11 +564,9 @@ if manual_submit:
             "is_demo": False,
             "source_type": "手動登録",
             "verification_status": "未確認",
-            "verified_by_user": False
+            "verified_by_user": False,
         }
-
         st.session_state["apply_selected_item_to_topic"] = True
-
         st.success("商品情報を記事作成に設定しました！")
         st.rerun()
 
@@ -633,25 +577,9 @@ if manual_submit:
 
 genre = st.selectbox(
     "記事ジャンル",
-    [
-        "商品紹介",
-        "節約・お金",
-        "生活・暮らし",
-        "美容・健康",
-        "趣味・エンタメ",
-        "その他"
-    ]
+    ["商品紹介", "節約・お金", "生活・暮らし", "美容・健康", "趣味・エンタメ", "その他"],
 )
-
-length = st.selectbox(
-    "記事の長さ",
-    [
-        "短め（約1,000文字）",
-        "標準（約2,000文字）",
-        "長め（約3,000文字）"
-    ],
-    index=1
-)
+length = st.selectbox("記事の長さ", ["短め（約1,000文字）", "標準（約2,000文字）", "長め（約3,000文字）"], index=1)
 
 
 # --------------------------------
@@ -659,65 +587,37 @@ length = st.selectbox(
 # --------------------------------
 
 if st.button("🤖 ボボに記事を作成させる", use_container_width=True):
-
-    selected_item = st.session_state.get("selected_rakuten_item")
+    selected_item = normalize_product_info(st.session_state.get("selected_rakuten_item"))
 
     if not topic.strip():
         st.warning("記事のテーマを入力してください。")
-
     elif article_type == "アフィリエイト記事" and not selected_item:
-        st.warning(
-            "アフィリエイト記事を作成するには、"
-            "先に紹介する商品を選択してください。"
-        )
-
+        st.warning("アフィリエイト記事を作成するには、先に紹介する商品を選択してください。")
     elif article_type == "アフィリエイト記事" and selected_item.get("is_demo"):
         st.error("テスト用商品では記事を生成できません。")
-
     elif article_type == "アフィリエイト記事" and not is_product_verified(selected_item):
-        st.warning(
-            "商品情報が未確認、またはURLが不足しています。"
-            "商品ページとアフィリエイトURLを確認してください。"
-        )
-
+        st.warning("商品情報が未確認、またはURLが不足しています。商品ページとアフィリエイトURLを確認してください。")
     else:
         api_key = st.secrets.get("GEMINI_API_KEY", "")
-
         if not api_key:
             st.error("Gemini APIキーが設定されていません。")
-
         else:
             try:
                 start_time = time.perf_counter()
-
                 with st.spinner("ボボが記事を執筆しています..."):
-
                     client = genai.Client(api_key=api_key)
 
                     if article_type == "アフィリエイト記事":
-
                         product_details = f"""
 【紹介する商品情報】
-
-商品名：
-{selected_item.get("name", "未取得")}
-
-価格：
-{selected_item.get("price", "未取得")}
-
-ショップ：
-{selected_item.get("shop_name", "未取得")}
-
-評価：
-{selected_item.get("review_average", "未取得")}
-
-口コミ件数：
-{selected_item.get("review_count", "未取得")}
+商品名：{selected_item.get("name", "未取得")}
+価格：{selected_item.get("price", "未取得")}
+ショップ：{selected_item.get("shop_name", "未取得")}
+評価：{selected_item.get("review_average", "未取得")}
+口コミ件数：{selected_item.get("review_count", "未取得")}
 """
-
                         article_rules = """
 【アフィリエイト記事の執筆条件】
-
 ・商品を購入検討している読者に役立つ内容にする。
 ・商品の特徴を分かりやすく説明する。
 ・メリットだけでなく注意点やデメリットも書く。
@@ -725,20 +625,21 @@ if st.button("🤖 ボボに記事を作成させる", use_container_width=True)
 ・購入前に確認すべきポイントを伝える。
 ・実際に使用していない商品について体験談を作らない。
 ・提供されていない機能や性能を捏造しない。
+・商品情報に明記されていない「話題」「注目」「人気」「売れ筋」「高評価」などの評判・人気表現を使わない。
+・商品情報に根拠がない場合、「髪への負担を軽減」「摩擦を抑える」「キューティクルを守る」「水分・うるおいを保つ」「短時間で加熱」「時短になる」「軽量」「疲れにくい」などの性能・効果を断定しない。
+・プレートの滑りやすさ、素材、温度到達時間、仕上がり、耐久性なども、提供された商品情報に明記されている場合だけ記載する。
+・確認できない特徴は推測で補わず、購入前に公式商品ページで確認するよう案内する。
 ・未確認の価格、口コミ、評価を断定しない。
 ・商品URLやアフィリエイトURLを記事本文に書かない。
 ・Markdown形式の商品リンクを作成しない。
 ・商品ページへの誘導文や購入ボタンを作成しない。
 ・広告表示やアフィリエイト表記を自分で追加しない。
 ・商品紹介ブロックと広告表示はシステム側で自動挿入する。
-・「こんにちは、ボボです」などの自己紹介や挨拶を書かない。
-・ライター名、AI名、執筆者としての自己紹介を書かない。
-・記事タイトルから始め、読者にとって自然な本文にする。
+・自己紹介や挨拶、AI名、ライター名を書かない。
+・記事タイトルから始める。
 """
-
                         article_structure = """
 【記事構成】
-
 1. 読者の悩みや疑問
 2. 商品の概要
 3. 商品の特徴
@@ -748,20 +649,14 @@ if st.button("🤖 ボボに記事を作成させる", use_container_width=True)
 7. 購入前の確認ポイント
 8. まとめ
 """
-
                     else:
-
                         product_details = """
 【商品情報】
-
-この記事は一般記事です。
-商品情報や商品URLを使用する必要はありません。
+この記事は一般記事です。商品情報や商品URLを使用する必要はありません。
 選択中の商品があっても、商品紹介は行わないでください。
 """
-
                         article_rules = """
 【一般記事の執筆条件】
-
 ・読者の悩みや疑問を解決する内容にする。
 ・正確で実用的な情報を提供する。
 ・具体例や実践方法を入れる。
@@ -771,14 +666,11 @@ if st.button("🤖 ボボに記事を作成させる", use_container_width=True)
 ・未確認情報を事実として書かない。
 ・商品紹介や購入への誘導を無理に入れない。
 ・読者が記事を読んだ後に行動できる内容にする。
-・「こんにちは、ボボです」などの自己紹介や挨拶を書かない。
-・ライター名、AI名、執筆者としての自己紹介を書かない。
-・記事タイトルから始め、読者にとって自然な本文にする。
+・自己紹介や挨拶、AI名、ライター名を書かない。
+・記事タイトルから始める。
 """
-
                         article_structure = """
 【記事構成】
-
 1. 読者の悩みや疑問
 2. テーマの概要
 3. 知っておきたい重要なポイント
@@ -792,24 +684,15 @@ if st.button("🤖 ボボに記事を作成させる", use_container_width=True)
 あなたはプロのWebライターです。
 noteに掲載する完成度の高い記事を作成してください。
 
-【記事の種類】
-{article_type}
-
-【テーマ】
-{topic}
-
-【ジャンル】
-{genre}
-
-【文字数】
-{length}
+【記事の種類】{article_type}
+【テーマ】{topic}
+【ジャンル】{genre}
+【文字数】{length}
 
 {product_details}
-
 {article_rules}
 
 【共通執筆条件】
-
 ・自然で読みやすい日本語にする。
 ・タイトルと見出しを付ける。
 ・読者の悩みや疑問から始める。
@@ -822,81 +705,46 @@ noteに掲載する完成度の高い記事を作成してください。
 ・完成した記事本文だけを出力する。
 
 {article_structure}
-
 完成した記事だけを出力してください。
 """
-
-                    generation_config = genai.types.GenerateContentConfig(
-                        max_output_tokens=6000
-                    )
+                    generation_config = genai.types.GenerateContentConfig(max_output_tokens=6000)
 
                     try:
                         response = client.models.generate_content(
                             model="gemini-3.5-flash-lite",
                             contents=prompt,
-                            config=generation_config
+                            config=generation_config,
                         )
-
                         used_model = "gemini-3.5-flash-lite"
-
                     except Exception as e:
                         error_text = str(e)
-
-                        if (
-                            "503" in error_text
-                            or "UNAVAILABLE" in error_text
-                            or "404" in error_text
-                            or "NOT_FOUND" in error_text
-                        ):
-                            st.warning(
-                                "軽量モデルが利用できないため、"
-                                "予備モデルに切り替えます..."
-                            )
-
+                        if any(code in error_text for code in ("503", "UNAVAILABLE", "404", "NOT_FOUND")):
+                            st.warning("軽量モデルが利用できないため、予備モデルに切り替えます...")
                             response = client.models.generate_content(
                                 model="gemini-3.8-flash",
                                 contents=prompt,
-                                config=generation_config
+                                config=generation_config,
                             )
-
                             used_model = "gemini-3.8-flash"
-
                         else:
                             raise
 
                     generated_text = response.text or ""
-
                     if not generated_text.strip():
                         st.error("記事を生成できませんでした。")
-
                     else:
-
                         if article_type == "アフィリエイト記事":
-
-                            generated_text = insert_affiliate_link(
-                                generated_text.strip(),
-                                selected_item
-                            )
-
+                            generated_text = insert_affiliate_link(generated_text.strip(), selected_item)
                             if not has_affiliate_link_block(generated_text):
-                                st.error(
-                                    "記事は生成されましたが、"
-                                    "アフィリエイトリンクを挿入できませんでした。"
-                                    "登録商品のアフィリエイトURLを確認してください。"
-                                )
+                                st.error("記事は生成されましたが、アフィリエイトリンクを挿入できませんでした。")
                                 st.stop()
 
                         elapsed = time.perf_counter() - start_time
-
                         st.session_state["generated_article"] = generated_text
                         st.session_state["generated_article_type"] = article_type
-
                         st.session_state["generated_selected_item"] = (
-                            selected_item
-                            if article_type == "アフィリエイト記事"
-                            else None
+                            dict(selected_item) if article_type == "アフィリエイト記事" else None
                         )
-
                         st.session_state["article_revision"] = 0
                         st.session_state["generation_time"] = elapsed
                         st.session_state["generation_model"] = used_model
@@ -908,14 +756,11 @@ noteに掲載する完成度の高い記事を作成してください。
                             "quality_time",
                             "revision_time",
                             "auto_quality_revision_count",
-                            "auto_quality_approved"
+                            "auto_quality_approved",
                         ):
                             st.session_state.pop(key, None)
 
-                        st.success(
-                            f"記事が完成しました！ 処理時間：{elapsed:.1f}秒"
-                        )
-
+                        st.success(f"記事が完成しました！ 処理時間：{elapsed:.1f}秒")
             except Exception as e:
                 st.error(f"記事生成エラー：{e}")
 
@@ -925,14 +770,8 @@ noteに掲載する完成度の高い記事を作成してください。
 # --------------------------------
 
 if st.session_state.get("generation_time") is not None:
-    st.metric(
-        "記事生成時間",
-        f"{st.session_state['generation_time']:.1f}秒"
-    )
-
-    st.caption(
-        f"使用モデル：{st.session_state.get('generation_model', '未確認')}"
-    )
+    st.metric("記事生成時間", f"{st.session_state['generation_time']:.1f}秒")
+    st.caption(f"使用モデル：{st.session_state.get('generation_model', '未確認')}")
 
 
 # --------------------------------
@@ -944,395 +783,186 @@ st.subheader("📋 グミの品質チェック")
 st.caption("記事の種類に合わせて公開前の品質を確認します。")
 
 if st.session_state.get("generated_article"):
-
-    generated_article_type = st.session_state.get(
-        "generated_article_type",
-        "一般記事"
-    )
-
+    generated_article_type = st.session_state.get("generated_article_type", "一般記事")
     st.caption(f"チェック対象：{generated_article_type}")
 
     if st.button("🔍 グミに品質チェックさせる", use_container_width=True):
-
         try:
             start_time = time.perf_counter()
-
             with st.spinner("グミが記事を確認しています..."):
-
-                selected_item = st.session_state.get(
-                    "generated_selected_item"
-                )
-
+                selected_item = normalize_product_info(st.session_state.get("generated_selected_item"))
                 article_text = st.session_state["generated_article"]
-                article_title = get_article_title(article_text)
-
                 quality_result = check_article_quality(
-                    title=article_title,
+                    title=get_article_title(article_text),
                     body=article_text,
                     selected_item=selected_item,
-                    article_type=generated_article_type
+                    article_type=generated_article_type,
                 )
-
-                elapsed = time.perf_counter() - start_time
-
-                st.session_state["quality_result"] = quality_result
-                st.session_state["quality_time"] = elapsed
-
-            st.success(
-                f"品質チェック完了！ 処理時間：{elapsed:.1f}秒"
-            )
-
+            elapsed = time.perf_counter() - start_time
+            st.session_state["quality_result"] = quality_result
+            st.session_state["quality_time"] = elapsed
+            st.success(f"品質チェック完了！ 処理時間：{elapsed:.1f}秒")
         except Exception as e:
             st.error(f"品質チェックエラー：{e}")
 
-
-# --------------------------------
-# 品質チェック時間表示
-# --------------------------------
-
 if st.session_state.get("quality_time") is not None:
-    st.metric(
-        "品質チェック時間",
-        f"{st.session_state['quality_time']:.1f}秒"
-    )
+    st.metric("品質チェック時間", f"{st.session_state['quality_time']:.1f}秒")
 
 
 # --------------------------------
 # 自動品質チェック・修正ループ
 # --------------------------------
 
-def is_quality_approved(result):
-    """公開推奨でも根拠確認事項が残っていれば修正を続ける"""
-
-    if not result:
-        return False
-
-    verdict_approved = False
-
-    for line in result.splitlines():
-        if "総合判定" in line:
-            if (
-                "公開推奨" in line
-                and "修正後" not in line
-                and "公開非推奨" not in line
-            ):
-                verdict_approved = True
-                break
-
-    if not verdict_approved:
-        return False
-
-    check_sections = [
-        "【根拠確認が必要な表現】",
-        "【プログラムによる判定】",
-    ]
-
-    for section_name in check_sections:
-
-        if section_name not in result:
-            continue
-
-        section_text = result.split(section_name, 1)[1]
-
-        if "【" in section_text:
-            section_text = section_text.split("【", 1)[0]
-
-        section_text = section_text.strip()
-
-        if section_text and not (
-            section_text.startswith("なし")
-            or section_text.startswith("特になし")
-        ):
-            return False
-
-    return True
-
-
 if st.session_state.get("generated_article"):
-
     st.divider()
     st.subheader("🤖 自動品質チェック・修正")
+    st.caption("グミの品質チェックとボボの修正を最大3回まで自動で繰り返します。")
 
-    st.caption(
-        "グミの品質チェックとボボの修正を最大3回まで自動で繰り返します。"
-    )
-
-    if st.button(
-        "🤖 自動チェック・修正を開始",
-        use_container_width=True
-    ):
-
+    if st.button("🤖 自動チェック・修正を開始", use_container_width=True):
         current_article = st.session_state["generated_article"]
-
-        selected_item = st.session_state.get(
-            "generated_selected_item"
-        )
-
-        generated_article_type = st.session_state.get(
-            "generated_article_type",
-            "一般記事"
-        )
-
+        selected_item = normalize_product_info(st.session_state.get("generated_selected_item"))
+        generated_article_type = st.session_state.get("generated_article_type", "一般記事")
         article_title = get_article_title(current_article)
-
         revision_count = 0
         approved = False
         quality_result = ""
         start_time = time.perf_counter()
 
         try:
-            with st.spinner(
-                "グミが品質をチェックしています..."
-            ):
-
+            with st.spinner("グミが品質をチェックしています..."):
                 quality_result = check_article_quality(
                     title=article_title,
                     body=current_article,
                     selected_item=selected_item,
-                    article_type=generated_article_type
+                    article_type=generated_article_type,
                 )
-
-                approved = is_quality_approved(
-                    quality_result
-                )
+                approved = is_quality_approved(quality_result)
 
                 while not approved and revision_count < 3:
-
-                    with st.spinner(
-                        f"ボボが記事を修正しています... "
-                        f"({revision_count + 1}/3)"
-                    ):
-
+                    with st.spinner(f"ボボが記事を修正しています... ({revision_count + 1}/3)"):
                         revised_article = revise_article(
                             title=article_title,
                             body=current_article,
                             quality_result=quality_result,
                             selected_item=selected_item,
-                            article_type=generated_article_type
+                            article_type=generated_article_type,
                         )
-
-                        if (
-                            not revised_article
-                            or not revised_article.strip()
-                        ):
-                            st.warning(
-                                "修正後の記事を取得できませんでした。"
-                            )
+                        if not revised_article or not revised_article.strip():
+                            st.warning("修正後の記事を取得できませんでした。")
                             break
 
                         if generated_article_type == "アフィリエイト記事":
-
-                            revised_article = ensure_pr_disclosure(
-                                revised_article.strip()
-                            )
-
-                            revised_article = insert_affiliate_link(
-                                revised_article,
-                                selected_item
-                            )
-
-                            if not has_affiliate_link_block(
-                                revised_article
-                            ):
-                                st.error(
-                                    "アフィリエイトリンクを確認できません。"
-                                    "安全のため自動修正を停止しました。"
-                                )
+                            revised_article = ensure_pr_disclosure(revised_article.strip())
+                            revised_article = insert_affiliate_link(revised_article, selected_item)
+                            if not has_affiliate_link_block(revised_article):
+                                st.error("アフィリエイトリンクを確認できません。安全のため自動修正を停止しました。")
                                 break
 
                         current_article = revised_article.strip()
                         revision_count += 1
 
-                    with st.spinner(
-                        "グミが修正後の記事を再チェックしています..."
-                    ):
-
+                    with st.spinner("グミが修正後の記事を再チェックしています..."):
                         quality_result = check_article_quality(
                             title=article_title,
                             body=current_article,
                             selected_item=selected_item,
-                            article_type=generated_article_type
+                            article_type=generated_article_type,
                         )
-
-                        approved = is_quality_approved(
-                            quality_result
-                        )
-
+                        approved = is_quality_approved(quality_result)
                     if approved:
                         break
 
-            article_changed = (
-                current_article
-                != st.session_state["generated_article"]
-            )
-
+            article_changed = current_article != st.session_state["generated_article"]
             st.session_state["generated_article"] = current_article
             st.session_state["quality_result"] = quality_result
-
-            st.session_state["auto_quality_revision_count"] = (
-                revision_count
-            )
-
+            st.session_state["auto_quality_revision_count"] = revision_count
             st.session_state["auto_quality_approved"] = approved
-
-            st.session_state["quality_time"] = (
-                time.perf_counter() - start_time
-            )
+            st.session_state["quality_time"] = time.perf_counter() - start_time
 
             if article_changed:
-                st.session_state["article_revision"] = (
-                    st.session_state.get("article_revision", 0) + 1
-                )
+                st.session_state["article_revision"] = st.session_state.get("article_revision", 0) + 1
 
             if approved:
-                st.success(
-                    f"公開推奨になりました！ "
-                    f"修正回数：{revision_count}回"
-                )
+                st.success(f"公開推奨になりました！ 修正回数：{revision_count}回")
             else:
-                st.warning(
-                    f"自動修正を終了しました。修正回数："
-                    f"{revision_count}回。最終結果を人間が確認してください。"
-                )
-
+                st.warning(f"自動修正を終了しました。修正回数：{revision_count}回。最終結果を人間が確認してください。")
             st.rerun()
-
         except Exception as e:
-            st.error(
-                f"自動品質チェック中にエラーが発生しました：{e}"
-            )
+            st.error(f"自動品質チェック中にエラーが発生しました：{e}")
 
     if st.session_state.get("auto_quality_approved") is not None:
-
         if st.session_state["auto_quality_approved"]:
             st.success("最終判定：公開推奨")
         else:
             st.warning("最終判定：人間による確認が必要です")
-
-        st.write(
-            "自動修正回数：",
-            st.session_state.get(
-                "auto_quality_revision_count", 0
-            ),
-            "回"
-        )
+        st.write("自動修正回数：", st.session_state.get("auto_quality_revision_count", 0), "回")
 
 
 # --------------------------------
-# グミのチェック結果表示
+# グミのチェック結果・手動修正
 # --------------------------------
 
 if st.session_state.get("quality_result"):
-
     st.markdown("### 📝 グミのチェック結果")
     st.markdown(st.session_state["quality_result"])
     st.divider()
-
     st.subheader("🛠️ ボボによる自動修正")
     st.caption("グミの指摘を反映し、記事の種類に合わせて修正します。")
 
     if st.button("✍️ ボボに記事を自動修正させる", use_container_width=True):
-
         try:
             start_time = time.perf_counter()
-
             with st.spinner("ボボがグミの指摘を反映しています..."):
-
                 current_article = st.session_state["generated_article"]
                 quality_result = st.session_state["quality_result"]
-
-                selected_item = st.session_state.get(
-                    "generated_selected_item"
-                )
-
-                generated_article_type = st.session_state.get(
-                    "generated_article_type",
-                    "一般記事"
-                )
+                selected_item = normalize_product_info(st.session_state.get("generated_selected_item"))
+                generated_article_type = st.session_state.get("generated_article_type", "一般記事")
 
                 revised_article = revise_article(
                     title=get_article_title(current_article),
                     body=current_article,
                     quality_result=quality_result,
                     selected_item=selected_item,
-                    article_type=generated_article_type
+                    article_type=generated_article_type,
                 )
-
                 elapsed = time.perf_counter() - start_time
 
                 if not revised_article or not revised_article.strip():
                     st.error("修正後の記事が空でした。")
-
                 else:
-
                     revised_article = revised_article.strip()
-
                     if generated_article_type == "アフィリエイト記事":
-
-                        revised_article = ensure_pr_disclosure(
-                            revised_article
-                        )
-
-                        revised_article = insert_affiliate_link(
-                            revised_article,
-                            selected_item
-                        )
-
+                        revised_article = ensure_pr_disclosure(revised_article)
+                        revised_article = insert_affiliate_link(revised_article, selected_item)
                         if not has_affiliate_link_block(revised_article):
-                            st.error(
-                                "自動修正後の記事にアフィリエイトリンクを"
-                                "挿入できませんでした。商品URLを確認してください。"
-                            )
+                            st.error("自動修正後の記事にアフィリエイトリンクを挿入できませんでした。")
                             st.stop()
 
                     st.session_state["original_generated_article"] = current_article
                     st.session_state["previous_quality_result"] = quality_result
-
                     st.session_state["generated_article"] = revised_article
                     st.session_state["article_revision"] += 1
                     st.session_state["revision_time"] = elapsed
-
                     st.session_state.pop("quality_result", None)
                     st.session_state.pop("quality_time", None)
-
-                    st.success(
-                        f"ボボが記事を修正しました！ 処理時間：{elapsed:.1f}秒"
-                    )
-
+                    st.success(f"ボボが記事を修正しました！ 処理時間：{elapsed:.1f}秒")
                     st.info("修正後の記事をグミに再チェックさせてください。")
-
         except Exception as e:
             st.error(f"記事の自動修正エラー：{e}")
 
-
-# --------------------------------
-# 自動修正時間表示
-# --------------------------------
-
 if st.session_state.get("revision_time") is not None:
-    st.metric(
-        "自動修正時間",
-        f"{st.session_state['revision_time']:.1f}秒"
-    )
-
-
-# --------------------------------
-# 修正前の記事との比較
-# --------------------------------
+    st.metric("自動修正時間", f"{st.session_state['revision_time']:.1f}秒")
 
 if st.session_state.get("original_generated_article"):
-
     with st.expander("📄 修正前の記事を確認する"):
         st.text_area(
             "修正前の記事",
             value=st.session_state["original_generated_article"],
             height=300,
             disabled=True,
-            key="original_article_preview"
+            key="original_article_preview",
         )
-
     if st.session_state.get("previous_quality_result"):
-
         with st.expander("📋 修正前の品質チェック結果"):
             st.markdown(st.session_state["previous_quality_result"])
 
@@ -1342,157 +972,74 @@ if st.session_state.get("original_generated_article"):
 # --------------------------------
 
 if st.session_state.get("generated_article"):
-
     st.subheader("📄 生成された記事")
-
     generated_text = st.session_state["generated_article"]
     revision = st.session_state.get("article_revision", 0)
-
-    generated_article_type = st.session_state.get(
-        "generated_article_type",
-        "一般記事"
-    )
+    generated_article_type = st.session_state.get("generated_article_type", "一般記事")
 
     st.caption(f"記事の種類：{generated_article_type}")
     st.caption(f"記事の修正回数：{revision}回")
 
     if generated_article_type == "アフィリエイト記事":
-
         if has_affiliate_link_block(generated_text):
             st.success("アフィリエイトリンク：記事末尾に挿入済み")
         else:
             st.error("アフィリエイトリンク：未挿入です")
 
     preview_key = f"generated_article_preview_{revision}"
-
-    st.text_area(
-        "記事内容",
-        value=generated_text,
-        height=400,
-        key=preview_key
-    )
+    st.text_area("記事内容", value=generated_text, height=400, key=preview_key)
 
     if st.button("📚 この記事を保存する", use_container_width=True):
-
-        generated_text = st.session_state.get(
-            preview_key,
-            generated_text
-        )
-
-        generated_item = st.session_state.get(
-            "generated_selected_item"
-        )
-
-        generated_type = st.session_state.get(
-            "generated_article_type",
-            "一般記事"
-        )
+        generated_text = st.session_state.get(preview_key, generated_text)
+        generated_item = normalize_product_info(st.session_state.get("generated_selected_item"))
+        generated_type = st.session_state.get("generated_article_type", "一般記事")
 
         if generated_type == "アフィリエイト記事":
-
             if not generated_item:
                 st.error("商品情報がありません。記事を保存できません。")
-
             elif generated_item.get("is_demo"):
                 st.error("⚠️ テスト用商品を使用した記事は保存できません。")
-                st.warning("実際の商品情報を取得してから記事を作成してください。")
-
             elif not is_product_verified(generated_item):
-                st.error(
-                    "商品情報が未確認、またはURLが不足しているため、"
-                    "記事を保存できません。"
-                )
-
+                st.error("商品情報が未確認、またはURLが不足しているため、記事を保存できません。")
             else:
-
-                generated_text = insert_affiliate_link(
-                    generated_text,
-                    generated_item
-                )
-
+                generated_text = insert_affiliate_link(generated_text, generated_item)
                 if not has_affiliate_link_block(generated_text):
-                    st.error(
-                        "アフィリエイトリンクが挿入されていないため、"
-                        "保存を中止しました。"
-                    )
+                    st.error("アフィリエイトリンクが挿入されていないため、保存を中止しました。")
                     st.stop()
 
                 title = get_article_title(generated_text)
-
-                add_article(title, generated_text)
-
-                for key in (
-                    "generated_article",
-                    "generated_article_type",
-                    "generated_selected_item",
-                    "quality_result",
-                    "original_generated_article",
-                    "previous_quality_result",
-                    "generation_time",
-                    "quality_time",
-                    "revision_time",
-                    "auto_quality_revision_count",
-                    "auto_quality_approved"
-                ):
-                    st.session_state.pop(key, None)
-
-                st.session_state["article_revision"] = 0
-
-                st.success("記事を保存しました！")
+                # ★本文と商品情報を同時に保存
+                add_article(title, generated_text, product_info=generated_item)
+                clear_generated_session()
+                st.success("記事と商品情報を保存しました！")
                 st.rerun()
-
         else:
-
             title = get_article_title(generated_text)
-
-            add_article(title, generated_text)
-
-            for key in (
-                "generated_article",
-                "generated_article_type",
-                "generated_selected_item",
-                "quality_result",
-                "original_generated_article",
-                "previous_quality_result",
-                "generation_time",
-                "quality_time",
-                "revision_time",
-                "auto_quality_revision_count",
-                "auto_quality_approved"
-            ):
-                st.session_state.pop(key, None)
-
-            st.session_state["article_revision"] = 0
-
+            add_article(title, generated_text, product_info=None)
+            clear_generated_session()
             st.success("記事を保存しました！")
             st.rerun()
-
 
 st.divider()
 
 
 # --------------------------------
-# 保存済み記事・編集・品質チェック機能
-# ※重複していた最初のセクションは削除済み
+# 保存済み記事・編集・品質チェック
 # --------------------------------
 
 st.header("📚 保存済み記事")
-
 saved_articles = get_articles()
 
 if saved_articles:
-
     article_options = {
         f"{article['title']}（ID：{article['id']}）": article
         for article in saved_articles
     }
-
     selected_title = st.selectbox(
         "編集する記事を選択",
         list(article_options.keys()),
-        key="saved_article_selector_saved_articles"
+        key="saved_article_selector_saved_articles",
     )
-
     selected_article = article_options[selected_title]
     article_id = selected_article["id"]
 
@@ -1502,112 +1049,125 @@ if saved_articles:
     quality_body_key = f"saved_quality_body_{article_id}"
     quality_title_key = f"saved_quality_title_{article_id}"
     pending_revision_key = f"pending_saved_revision_{article_id}"
-
     auto_count_key = f"saved_auto_revision_count_{article_id}"
     auto_approved_key = f"saved_auto_approved_{article_id}"
     auto_result_key = f"saved_auto_result_{article_id}"
 
-    # 初回だけDBから読み込む
     if title_key not in st.session_state:
         st.session_state[title_key] = selected_article["title"]
-
     if body_key not in st.session_state:
         st.session_state[body_key] = selected_article["body"]
-
-    # 自動修正後の本文を反映
     if pending_revision_key in st.session_state:
-        st.session_state[body_key] = st.session_state.pop(
-            pending_revision_key
-        )
-
-    # --------------------------------
-    # 記事編集
-    # --------------------------------
+        st.session_state[body_key] = st.session_state.pop(pending_revision_key)
 
     st.subheader("✏️ 記事の編集")
+    edited_title = st.text_input("記事タイトル", key=title_key)
+    edited_body = st.text_area("記事本文", height=400, key=body_key)
 
-    edited_title = st.text_input(
-        "記事タイトル",
-        key=title_key
-    )
-
-    edited_body = st.text_area(
-        "記事本文",
-        height=400,
-        key=body_key
-    )
-
-    # --------------------------------
-    # 記事種類の自動判定
-    # --------------------------------
-
-    if (
-        AFFILIATE_BLOCK_START in edited_body
-        or "アフィリエイト広告" in edited_body
-        or "アフィリエイトリンク" in edited_body
-    ):
-        saved_article_type = "アフィリエイト記事"
-    else:
-        saved_article_type = "一般記事"
-
+    saved_article_type = detect_article_type(edited_body)
     st.caption(f"記事種類の判定：{saved_article_type}")
 
+    # --------------------------------
+    # 保存済み記事の商品情報復元・再紐付け
+    # --------------------------------
+
+    saved_product_info = normalize_product_info(selected_article.get("product_info"))
+
+    st.divider()
+    st.subheader("🛒 保存済み記事の商品情報")
+
     if saved_article_type == "アフィリエイト記事":
-        st.warning(
-            "保存済み記事には商品情報が保存されていないため、"
-            "商品仕様・価格・商品情報の確認は別途必要です。"
-        )
+        if saved_product_info:
+            st.write(f"商品名：{saved_product_info.get('name', '未登録')}")
+            st.write(f"取得元：{get_product_source(saved_product_info)}")
+            st.write(f"確認状態：{saved_product_info.get('verification_status', '未確認')}")
+            st.write(f"商品ページ：{saved_product_info.get('url') or '未登録'}")
+            st.write(f"アフィリエイトURL：{'登録済み' if saved_product_info.get('affiliate_url') else '未登録'}")
+
+            if is_product_verified(saved_product_info):
+                st.success("保存済み商品情報：確認済み")
+            else:
+                st.warning("保存済み商品情報は未確認です。商品ページを確認してからチェックを完了してください。")
+
+            if st.button("現在選択中の商品情報で差し替える", key=f"replace_saved_product_{article_id}", use_container_width=True):
+                current_item = normalize_product_info(st.session_state.get("selected_rakuten_item"))
+                if not current_item:
+                    st.warning("先に上部の商品登録欄で正しい商品を選択してください。")
+                elif not is_product_verified(current_item):
+                    st.warning("選択中の商品が未確認です。商品情報を確認済みにしてから差し替えてください。")
+                else:
+                    update_article(
+                        article_id,
+                        edited_title.strip() or selected_article["title"],
+                        edited_body,
+                        product_info=current_item,
+                        update_product_info=True,
+                    )
+                    clear_saved_quality_state(article_id)
+                    st.success("商品情報を差し替えて保存しました。")
+                    st.rerun()
+        else:
+            st.warning(
+                "この保存済み記事には商品情報がありません。"
+                "過去の記事は、正しい商品を選択して紐付ける必要があります。"
+            )
+            current_item = normalize_product_info(st.session_state.get("selected_rakuten_item"))
+            if current_item:
+                st.write(f"現在選択中の商品：{current_item.get('name', '商品名未登録')}")
+                if is_product_verified(current_item):
+                    if st.button("この商品情報をこの記事に紐付ける", key=f"attach_saved_product_{article_id}", use_container_width=True):
+                        update_article(
+                            article_id,
+                            edited_title.strip() or selected_article["title"],
+                            edited_body,
+                            product_info=current_item,
+                            update_product_info=True,
+                        )
+                        clear_saved_quality_state(article_id)
+                        st.success("商品情報を保存済み記事に紐付けました。")
+                        st.rerun()
+                else:
+                    st.warning("選択中の商品も未確認です。商品ページを確認し、確認済みにしてから紐付けてください。")
+            else:
+                st.info("上部のA8.net商品選択または手動商品登録で、この記事で実際に紹介している商品を選択してください。")
+    else:
+        st.info("一般記事のため、商品情報の紐付け・商品確認は不要です。")
 
     # --------------------------------
-    # 品質チェック
+    # 保存済み記事の品質チェック
     # --------------------------------
 
     st.divider()
     st.subheader("🔍 保存済み記事の品質チェック")
 
-    if st.button(
-        "🔍 この保存済み記事を品質チェック",
-        key=f"saved_check_button_{article_id}",
-        use_container_width=True
-    ):
-
+    if st.button("🔍 この保存済み記事を品質チェック", key=f"saved_check_button_{article_id}", use_container_width=True):
         if not edited_title.strip():
             st.warning("記事タイトルを入力してください。")
-
         elif not edited_body.strip():
             st.warning("記事本文を入力してください。")
-
+        elif saved_article_type == "アフィリエイト記事" and not saved_product_info:
+            st.warning("商品情報が記事に紐付いていません。正しい商品を選択して紐付けてください。")
         else:
             try:
                 with st.spinner("グミが記事を確認しています..."):
-
                     quality_result = check_article_quality(
                         title=edited_title.strip(),
                         body=edited_body,
-                        selected_item=None,
-                        article_type=saved_article_type
+                        selected_item=saved_product_info if saved_article_type == "アフィリエイト記事" else None,
+                        article_type=saved_article_type,
                     )
-
                 st.session_state[quality_key] = quality_result
                 st.session_state[quality_body_key] = edited_body
                 st.session_state[quality_title_key] = edited_title.strip()
-
                 st.session_state.pop(auto_count_key, None)
                 st.session_state.pop(auto_approved_key, None)
                 st.session_state.pop(auto_result_key, None)
-
                 st.success("品質チェックが完了しました！")
                 st.rerun()
-
             except Exception as e:
                 st.error(f"品質チェックエラー：{e}")
 
-    # --------------------------------
-    # 品質チェック結果
-    # --------------------------------
-
     current_quality_result = st.session_state.get(quality_key)
-
     quality_is_current = (
         current_quality_result
         and st.session_state.get(quality_body_key) == edited_body
@@ -1615,206 +1175,108 @@ if saved_articles:
     )
 
     if quality_is_current:
-
         st.markdown("### 📋 グミのチェック結果")
         st.markdown(current_quality_result)
 
-        # --------------------------------
-        # 保存済み記事の自動修正ループ
-        # --------------------------------
-
         st.divider()
         st.subheader("🤖 保存済み記事の自動チェック・修正")
+        st.caption("グミの品質チェックとボボの修正を最大3回まで繰り返します。")
 
-        st.caption(
-            "グミの品質チェックとボボの修正を最大3回まで繰り返します。"
-        )
-
-        if st.button(
-            "🤖 自動チェック・修正を開始",
-            key=f"saved_auto_revision_button_{article_id}",
-            use_container_width=True
-        ):
-
+        if st.button("🤖 自動チェック・修正を開始", key=f"saved_auto_revision_button_{article_id}", use_container_width=True):
             current_article = edited_body
             article_title = edited_title.strip()
             quality_result = current_quality_result
-
             revision_count = 0
             approved = False
 
+            # 修正中も、同じ保存済み商品情報を使い続ける
+            saved_product_info = normalize_product_info(selected_article.get("product_info"))
+
             try:
                 with st.spinner("グミが品質を確認しています..."):
-
                     approved = is_quality_approved(quality_result)
 
                     while not approved and revision_count < 3:
-
-                        with st.spinner(
-                            f"ボボが記事を修正しています... "
-                            f"({revision_count + 1}/3)"
-                        ):
-
+                        with st.spinner(f"ボボが記事を修正しています... ({revision_count + 1}/3)"):
                             revised_article = revise_article(
                                 title=article_title,
                                 body=current_article,
                                 quality_result=quality_result,
-                                selected_item=None,
-                                article_type=saved_article_type
+                                selected_item=saved_product_info if saved_article_type == "アフィリエイト記事" else None,
+                                article_type=saved_article_type,
                             )
-
-                            if (
-                                not revised_article
-                                or not revised_article.strip()
-                            ):
-                                st.warning(
-                                    "修正後の記事を取得できなかったため停止しました。"
-                                )
+                            if not revised_article or not revised_article.strip():
+                                st.warning("修正後の記事を取得できなかったため停止しました。")
                                 break
 
                             revised_article = revised_article.strip()
 
-                            # アフィリエイト記事のPRとリンクを維持
                             if saved_article_type == "アフィリエイト記事":
-
-                                revised_article = ensure_pr_disclosure(
-                                    revised_article
-                                )
-
-                                if AFFILIATE_BLOCK_START in edited_body:
-
-                                    affiliate_block = edited_body.split(
-                                        AFFILIATE_BLOCK_START,
-                                        1
-                                    )[1]
-
-                                    if AFFILIATE_BLOCK_END in affiliate_block:
-
-                                        affiliate_block = (
-                                            AFFILIATE_BLOCK_START
-                                            + affiliate_block.split(
-                                                AFFILIATE_BLOCK_END,
-                                                1
-                                            )[0]
-                                            + AFFILIATE_BLOCK_END
-                                        )
-
-                                        revised_article = (
-                                            revised_article.split(
-                                                AFFILIATE_BLOCK_START,
-                                                1
-                                            )[0].rstrip()
-                                        )
-
-                                        revised_article += (
-                                            "\n\n" + affiliate_block
-                                        )
+                                revised_article = ensure_pr_disclosure(revised_article)
+                                affiliate_block = extract_affiliate_block(edited_body)
+                                if affiliate_block:
+                                    revised_article = revised_article.split(AFFILIATE_BLOCK_START, 1)[0].rstrip()
+                                    revised_article += "\n\n" + affiliate_block
 
                             current_article = revised_article
                             revision_count += 1
 
-                        with st.spinner(
-                            "グミが修正後の記事を再チェックしています..."
-                        ):
-
+                        with st.spinner("グミが修正後の記事を再チェックしています..."):
                             quality_result = check_article_quality(
                                 title=article_title,
                                 body=current_article,
-                                selected_item=None,
-                                article_type=saved_article_type
+                                selected_item=saved_product_info if saved_article_type == "アフィリエイト記事" else None,
+                                article_type=saved_article_type,
                             )
+                            approved = is_quality_approved(quality_result)
 
-                            approved = is_quality_approved(
-                                quality_result
-                            )
+                        if approved:
+                            break
 
                 st.session_state[pending_revision_key] = current_article
-
                 st.session_state[quality_key] = quality_result
                 st.session_state[quality_body_key] = current_article
                 st.session_state[quality_title_key] = article_title
-
                 st.session_state[auto_count_key] = revision_count
                 st.session_state[auto_approved_key] = approved
                 st.session_state[auto_result_key] = quality_result
-
-                st.success(
-                    f"自動チェック・修正が終了しました。修正回数：{revision_count}回"
-                )
-
+                st.success(f"自動チェック・修正が終了しました。修正回数：{revision_count}回")
                 st.rerun()
-
             except Exception as e:
-                st.error(
-                    f"保存済み記事の自動修正エラー：{e}"
-                )
+                st.error(f"保存済み記事の自動修正エラー：{e}")
 
     elif current_quality_result:
-        st.warning(
-            "記事が変更されています。最新の編集内容を再チェックしてください。"
-        )
-
-    # --------------------------------
-    # 自動修正回数・最終判定の表示
-    # --------------------------------
+        st.warning("記事が変更されています。最新の編集内容を再チェックしてください。")
 
     if auto_count_key in st.session_state:
-
         st.divider()
         st.subheader("📊 自動修正の実行結果")
-
-        st.metric(
-            "自動修正回数",
-            f"{st.session_state[auto_count_key]}回"
-        )
-
+        st.metric("自動修正回数", f"{st.session_state[auto_count_key]}回")
         if st.session_state.get(auto_approved_key):
             st.success("最終判定：公開推奨")
         else:
-            st.warning(
-                "最終判定：人間による確認が必要です。"
-                "指摘内容を確認してください。"
-            )
-
+            st.warning("最終判定：人間による確認が必要です。指摘内容を確認してください。")
         if st.session_state.get(auto_result_key):
             with st.expander("📋 自動修正後のグミの判定結果"):
                 st.markdown(st.session_state[auto_result_key])
 
     # --------------------------------
-    # 記事更新・保存
+    # 保存済み記事の更新
     # --------------------------------
 
     st.divider()
     st.subheader("💾 記事の保存")
 
-    if st.button(
-        "💾 記事を更新・保存",
-        key=f"saved_update_button_{article_id}",
-        use_container_width=True
-    ):
-
+    if st.button("💾 記事を更新・保存", key=f"saved_update_button_{article_id}", use_container_width=True):
         if not edited_title.strip() or not edited_body.strip():
             st.warning("タイトルと本文を入力してください。")
-
         else:
             try:
-                update_article(
-                    article_id,
-                    edited_title.strip(),
-                    edited_body.strip()
-                )
-
-                st.session_state.pop(quality_key, None)
-                st.session_state.pop(quality_body_key, None)
-                st.session_state.pop(quality_title_key, None)
-
-                st.session_state.pop(auto_count_key, None)
-                st.session_state.pop(auto_approved_key, None)
-                st.session_state.pop(auto_result_key, None)
-
+                # product_infoは通常更新では上書きせず、そのまま保持する
+                update_article(article_id, edited_title.strip(), edited_body.strip())
+                clear_saved_quality_state(article_id)
                 st.success("記事を更新・保存しました！")
                 st.rerun()
-
             except Exception as e:
                 st.error(f"記事の保存エラー：{e}")
 
@@ -1824,25 +1286,20 @@ if saved_articles:
 
     st.divider()
     st.subheader("📖 保存済み記事一覧")
-
     for article in saved_articles:
         with st.expander(article["title"]):
             st.caption(f"状態：{article['status']}")
             st.markdown(article["body"])
-
 else:
     st.info("まだ保存された記事はありません。")
-
-
-st.divider()
 
 
 # --------------------------------
 # 今後の開発予定
 # --------------------------------
 
+st.divider()
 st.header("🚀 今後の開発予定")
-
 st.markdown("""
 - 楽天アフィリエイトAPIとの連携強化
 - 商品リサーチの自動化
@@ -1851,242 +1308,136 @@ st.markdown("""
 - note投稿作業の効率化
 - A8.net提携商品のカタログ拡張
 """)
-
 st.caption(
-    "現在は記事生成・保存・編集、タスク管理、商品リサーチ計画、"
-    "楽天商品検索、手動商品登録、A8.net商品登録、商品情報確認、"
-    "記事品質チェック、AIによる記事自動修正、"
-    "アフィリエイトリンク自動挿入機能を搭載しています。"
+    "現在は記事生成・保存・編集、タスク管理、商品リサーチ計画、楽天商品検索、"
+    "手動商品登録、A8.net商品登録、商品情報確認、記事品質チェック、"
+    "AIによる記事自動修正、アフィリエイトリンク自動挿入機能を搭載しています。"
 )
-
-
-st.divider()
 
 
 # --------------------------------
 # 商品リサーチ計画
 # --------------------------------
 
+st.divider()
 st.header("🔎 商品リサーチ")
 st.write("クルミが商品リサーチの調査計画を作成します。")
 
 with st.form("product_research_form"):
-
-    research_keyword = st.text_input(
-        "検索キーワード",
-        placeholder="例：ワイヤレスイヤホン"
-    )
-
+    research_keyword = st.text_input("検索キーワード", placeholder="例：ワイヤレスイヤホン")
     research_category = st.selectbox(
         "商品ジャンル",
-        [
-            "家電",
-            "日用品",
-            "食品・飲料",
-            "美容・健康",
-            "ファッション",
-            "趣味・アウトドア",
-            "その他"
-        ]
+        ["家電", "日用品", "食品・飲料", "美容・健康", "ファッション", "趣味・アウトドア", "その他"],
     )
-
-    research_budget = st.number_input(
-        "想定予算（円）",
-        min_value=0,
-        value=5000,
-        step=500
-    )
-
-    research_target = st.text_area(
-        "リサーチの条件",
-        placeholder="例：口コミが多く、コストパフォーマンスが良い商品"
-    )
-
-    research_submit = st.form_submit_button(
-        "🔍 クルミに調査させる",
-        use_container_width=True
-    )
+    research_budget = st.number_input("想定予算（円）", min_value=0, value=5000, step=500)
+    research_target = st.text_area("リサーチの条件", placeholder="例：口コミが多く、コストパフォーマンスが良い商品")
+    research_submit = st.form_submit_button("🔍 クルミに調査させる", use_container_width=True)
 
 if research_submit:
-
     if not research_keyword.strip():
         st.warning("検索キーワードを入力してください。")
-
     else:
-
         try:
-
             with st.spinner("クルミが調査計画を作成しています..."):
-
                 research_result = create_research_plan(
                     research_keyword.strip(),
                     research_category,
                     research_budget,
-                    research_target.strip()
+                    research_target.strip(),
                 )
-
             st.session_state["research_result"] = research_result
-
             st.success("クルミの調査計画が完成しました！")
-
         except Exception as e:
             st.error(f"リサーチエラー：{e}")
 
-
 if st.session_state.get("research_result"):
-
     st.subheader("📋 クルミのリサーチ結果")
     st.markdown(st.session_state["research_result"])
-
     if st.button("🗑️ リサーチ結果を閉じる"):
         st.session_state.pop("research_result", None)
         st.rerun()
-
-
-st.divider()
 
 
 # --------------------------------
 # 楽天市場 商品検索
 # --------------------------------
 
+st.divider()
 st.header("🛒 楽天市場 商品検索")
-
-st.caption(
-    "楽天API接続後は実際の商品を検索できます。"
-    "現在はデモ検索でも動作確認できます。"
-)
+st.caption("楽天API接続後は実際の商品を検索できます。現在はデモ検索でも動作確認できます。")
 
 search_mode = st.radio(
     "検索方法",
     ["デモ商品でテスト", "楽天APIで検索"],
     horizontal=True,
-    key="rakuten_search_mode"
+    key="rakuten_search_mode",
 )
-
 if search_mode == "デモ商品でテスト":
-
-    st.info(
-        "現在はテスト用の仮データを使用します。"
-        "実際の価格・評価・販売情報ではありません。"
-    )
-
+    st.info("現在はテスト用の仮データを使用します。実際の価格・評価・販売情報ではありません。")
 else:
-
-    st.warning(
-        "楽天APIの認証情報が必要です。"
-        "楽天ウェブサービスの登録画面が復旧するまで、"
-        "実際の商品検索は利用できない可能性があります。"
-    )
-
+    st.warning("楽天APIの認証情報が必要です。楽天ウェブサービスの登録画面が復旧するまで、実際の商品検索は利用できない可能性があります。")
 
 with st.form("rakuten_search_form"):
-
-    rakuten_keyword = st.text_input(
-        "商品検索キーワード",
-        placeholder="例：ワイヤレスイヤホン"
-    )
-
-    rakuten_hits = st.selectbox(
-        "取得する商品数",
-        [5, 10, 20, 30],
-        index=1
-    )
-
+    rakuten_keyword = st.text_input("商品検索キーワード", placeholder="例：ワイヤレスイヤホン")
+    rakuten_hits = st.selectbox("取得する商品数", [5, 10, 20, 30], index=1)
     rakuten_sort = st.selectbox(
         "検索結果の並び順",
-        [
-            "-reviewCount",
-            "-reviewAverage",
-            "+itemPrice",
-            "-itemPrice"
-        ],
+        ["-reviewCount", "-reviewAverage", "+itemPrice", "-itemPrice"],
         format_func=lambda value: {
             "-reviewCount": "口コミ件数が多い順",
             "-reviewAverage": "評価が高い順",
             "+itemPrice": "価格が安い順",
-            "-itemPrice": "価格が高い順"
-        }[value]
+            "-itemPrice": "価格が高い順",
+        }[value],
     )
-
-    rakuten_submit = st.form_submit_button(
-        "🛒 商品を検索",
-        use_container_width=True
-    )
-
+    rakuten_submit = st.form_submit_button("🛒 商品を検索", use_container_width=True)
 
 if rakuten_submit:
-
     if not rakuten_keyword.strip():
         st.warning("検索キーワードを入力してください。")
-
     else:
-
         try:
-
             if search_mode == "デモ商品でテスト":
-
                 with st.spinner("テスト用商品データを準備しています..."):
-
-                    rakuten_results = [
-                        {
-                            "name": f"【テスト用】{rakuten_keyword.strip()}",
-                            "price": "未確認",
-                            "url": "",
-                            "affiliate_url": "",
-                            "image": "",
-                            "review_average": "未確認",
-                            "review_count": "未確認",
-                            "shop_name": "テスト用ショップ",
-                            "item_code": "DEMO-001",
-                            "availability": "未確認",
-                            "catchcopy": "アプリ動作確認用の商品データです。",
-                            "caption": "実際の商品情報ではありません。",
-                            "is_demo": True,
-                            "source_type": "デモ商品",
-                            "verification_status": "未確認",
-                            "verified_by_user": False
-                        }
-                    ]
-
+                    rakuten_results = [{
+                        "name": f"【テスト用】{rakuten_keyword.strip()}",
+                        "price": "未確認",
+                        "url": "",
+                        "affiliate_url": "",
+                        "image": "",
+                        "review_average": "未確認",
+                        "review_count": "未確認",
+                        "shop_name": "テスト用ショップ",
+                        "item_code": "DEMO-001",
+                        "availability": "未確認",
+                        "catchcopy": "アプリ動作確認用の商品データです。",
+                        "caption": "実際の商品情報ではありません。",
+                        "is_demo": True,
+                        "source_type": "デモ商品",
+                        "verification_status": "未確認",
+                        "verified_by_user": False,
+                    }]
                 st.session_state["rakuten_results"] = rakuten_results
-
-                st.session_state["rakuten_search_keyword"] = (
-                    rakuten_keyword.strip()
-                )
-
+                st.session_state["rakuten_search_keyword"] = rakuten_keyword.strip()
                 st.success("テスト用商品データを1件準備しました。")
-
             else:
-
                 with st.spinner("楽天市場の商品を検索しています..."):
-
                     rakuten_results = search_rakuten_items(
                         keyword=rakuten_keyword.strip(),
                         hits=rakuten_hits,
-                        sort=rakuten_sort
+                        sort=rakuten_sort,
                     )
-
                 for item in rakuten_results:
-
                     item["is_demo"] = False
                     item["source_type"] = "楽天API取得"
                     item["verification_status"] = "未確認"
                     item["verified_by_user"] = False
-
                 st.session_state["rakuten_results"] = rakuten_results
-
-                st.session_state["rakuten_search_keyword"] = (
-                    rakuten_keyword.strip()
-                )
-
+                st.session_state["rakuten_search_keyword"] = rakuten_keyword.strip()
                 if rakuten_results:
-                    st.success(
-                        f"{len(rakuten_results)}件の商品が見つかりました。"
-                    )
+                    st.success(f"{len(rakuten_results)}件の商品が見つかりました。")
                 else:
                     st.info("該当する商品は見つかりませんでした。")
-
         except Exception as e:
             st.error(f"商品検索エラー：{e}")
 
@@ -2096,80 +1447,41 @@ if rakuten_submit:
 # --------------------------------
 
 if "rakuten_results" in st.session_state:
-
     st.subheader("📦 商品検索結果")
-
-    st.caption(
-        f"検索キーワード："
-        f"{st.session_state.get('rakuten_search_keyword', '')}"
-    )
+    st.caption(f"検索キーワード：{st.session_state.get('rakuten_search_keyword', '')}")
 
     for index, item in enumerate(st.session_state["rakuten_results"]):
-
         with st.container(border=True):
-
             col_image, col_info = st.columns([1, 3])
-
             with col_image:
-
                 if item.get("image"):
                     st.image(item["image"], use_container_width=True)
                 else:
                     st.write("画像なし")
-
             with col_info:
-
                 if item.get("is_demo"):
                     st.warning("テスト用の仮データ")
-
                 st.markdown(f"**{item.get('name', '商品名未取得')}**")
-
                 price = item.get("price", "未確認")
-
                 if isinstance(price, (int, float)) and price > 0:
                     st.write(f"価格：{price:,.0f}円")
                 else:
                     st.write(f"価格：{price}")
-
                 st.write(f"ショップ：{item.get('shop_name', '未取得')}")
                 st.write(f"評価：{item.get('review_average', '未確認')} / 5")
                 st.write(f"口コミ件数：{item.get('review_count', '未確認')}件")
 
-                product_url = (
-                    item.get("affiliate_url")
-                    or item.get("url")
-                )
-
+                product_url = item.get("affiliate_url") or item.get("url")
                 if product_url:
-
-                    st.link_button(
-                        "商品ページを開く",
-                        product_url,
-                        use_container_width=True
-                    )
-
-                    if item.get("affiliate_url"):
-                        st.caption("アフィリエイトURL")
-                    else:
-                        st.caption(
-                            "通常の商品URLです。"
-                            "アフィリエイトURLは未取得です。"
-                        )
-
+                    st.link_button("商品ページを開く", product_url, use_container_width=True)
+                    st.caption("アフィリエイトURL" if item.get("affiliate_url") else "通常の商品URLです。アフィリエイトURLは未取得です。")
                 elif item.get("is_demo"):
                     st.caption("テストデータのため商品URLはありません。")
-
                 else:
                     st.caption("商品URL・アフィリエイトURLは未取得です。")
 
-                if st.button(
-                    "✍️ この記事で紹介する",
-                    key=f"select_rakuten_item_{index}",
-                    use_container_width=True
-                ):
-
+                if st.button("✍️ この記事で紹介する", key=f"select_rakuten_item_{index}", use_container_width=True):
                     st.session_state["selected_rakuten_item"] = item
                     st.session_state["apply_selected_item_to_topic"] = True
-
                     st.success("商品を記事作成に設定しました！")
                     st.rerun()
