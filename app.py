@@ -1,3 +1,4 @@
+
 import time
 import streamlit as st
 from database import (
@@ -905,7 +906,9 @@ noteに掲載する完成度の高い記事を作成してください。
                             "original_generated_article",
                             "previous_quality_result",
                             "quality_time",
-                            "revision_time"
+                            "revision_time",
+                            "auto_quality_revision_count",
+                            "auto_quality_approved"
                         ):
                             st.session_state.pop(key, None)
 
@@ -992,6 +995,7 @@ if st.session_state.get("quality_time") is not None:
         "品質チェック時間",
         f"{st.session_state['quality_time']:.1f}秒"
     )
+
 
 # --------------------------------
 # 自動品質チェック・修正ループ
@@ -1081,7 +1085,6 @@ if st.session_state.get("generated_article"):
                 "グミが品質をチェックしています..."
             ):
 
-                # 最初の品質チェック
                 quality_result = check_article_quality(
                     title=article_title,
                     body=current_article,
@@ -1093,7 +1096,6 @@ if st.session_state.get("generated_article"):
                     quality_result
                 )
 
-                # 最大3回まで修正と再チェック
                 while not approved and revision_count < 3:
 
                     with st.spinner(
@@ -1118,7 +1120,6 @@ if st.session_state.get("generated_article"):
                             )
                             break
 
-                        # アフィリエイト記事のリンクとPR表記を維持
                         if generated_article_type == "アフィリエイト記事":
 
                             revised_article = ensure_pr_disclosure(
@@ -1160,13 +1161,11 @@ if st.session_state.get("generated_article"):
                     if approved:
                         break
 
-            # 修正前の記事と比較
             article_changed = (
                 current_article
                 != st.session_state["generated_article"]
             )
 
-            # 最終記事と品質チェック結果を保存
             st.session_state["generated_article"] = current_article
             st.session_state["quality_result"] = quality_result
 
@@ -1180,7 +1179,6 @@ if st.session_state.get("generated_article"):
                 time.perf_counter() - start_time
             )
 
-            # 記事が変わった場合はプレビューのキーを更新
             if article_changed:
                 st.session_state["article_revision"] = (
                     st.session_state.get("article_revision", 0) + 1
@@ -1204,7 +1202,6 @@ if st.session_state.get("generated_article"):
                 f"自動品質チェック中にエラーが発生しました：{e}"
             )
 
-    # 自動チェック結果の表示
     if st.session_state.get("auto_quality_approved") is not None:
 
         if st.session_state["auto_quality_approved"]:
@@ -1219,6 +1216,8 @@ if st.session_state.get("generated_article"):
             ),
             "回"
         )
+
+
 # --------------------------------
 # グミのチェック結果表示
 # --------------------------------
@@ -1375,7 +1374,6 @@ if st.session_state.get("generated_article"):
 
     if st.button("📚 この記事を保存する", use_container_width=True):
 
-        # 編集欄の内容を保存対象にする
         generated_text = st.session_state.get(
             preview_key,
             generated_text
@@ -1432,7 +1430,9 @@ if st.session_state.get("generated_article"):
                     "previous_quality_result",
                     "generation_time",
                     "quality_time",
-                    "revision_time"
+                    "revision_time",
+                    "auto_quality_revision_count",
+                    "auto_quality_approved"
                 ):
                     st.session_state.pop(key, None)
 
@@ -1456,7 +1456,9 @@ if st.session_state.get("generated_article"):
                 "previous_quality_result",
                 "generation_time",
                 "quality_time",
-                "revision_time"
+                "revision_time",
+                "auto_quality_revision_count",
+                "auto_quality_approved"
             ):
                 st.session_state.pop(key, None)
 
@@ -1471,6 +1473,7 @@ st.divider()
 
 # --------------------------------
 # 保存済み記事・編集・品質チェック機能
+# ※重複していた最初のセクションは削除済み
 # --------------------------------
 
 st.header("📚 保存済み記事")
@@ -1487,86 +1490,8 @@ if saved_articles:
     selected_title = st.selectbox(
         "編集する記事を選択",
         list(article_options.keys()),
-        key="saved_article_selector"
+        key="saved_article_selector_saved_articles"
     )
-
-    selected_article = article_options[selected_title]
-    article_id = selected_article["id"]
-
-    # 記事ごとに独立したセッションキー
-    title_key = f"saved_title_{article_id}"
-    body_key = f"saved_body_{article_id}"
-    quality_key = f"saved_quality_{article_id}"
-    quality_body_key = f"saved_quality_body_{article_id}"
-    quality_title_key = f"saved_quality_title_{article_id}"
-    pending_revision_key = f"pending_saved_revision_{article_id}"
-
-    # 初回だけDBの内容を編集欄へ読み込む
-    if title_key not in st.session_state:
-        st.session_state[title_key] = selected_article["title"]
-
-    if body_key not in st.session_state:
-        st.session_state[body_key] = selected_article["body"]
-
-    # 自動修正後の本文を編集欄に反映
-    if pending_revision_key in st.session_state:
-        st.session_state[body_key] = st.session_state.pop(
-            pending_revision_key
-        )
-
-    # --------------------------------
-    # 記事編集
-    # --------------------------------
-
-    st.subheader("✏️ 記事の編集")
-
-    edited_title = st.text_input(
-        "記事タイトル",
-        key=title_key
-    )
-
-    edited_body = st.text_area(
-        "記事本文",
-        height=400,
-        key=body_key
-    )
-
-    # --------------------------------
-    # 記事種類の自動判定
-    # --------------------------------
-
-    if (
-        AFFILIATE_BLOCK_START in edited_body
-        or "アフィリエイト広告" in edited_body
-        or "アフィリエイトリンク" in edited_body
-    ):
-        saved_article_type = "アフィリエイト記事"
-    else:
-        saved_article_type = "一般記事"
-
-    st.caption(f"記事種類の判定：{saved_article_type}")
-
- 
-# --------------------------------
-# 保存済み記事・編集・品質チェック機能
-# --------------------------------
-
-st.header("📚 保存済み記事")
-
-saved_articles = get_articles()
-
-if saved_articles:
-
-    article_options = {
-        f"{article['title']}（ID：{article['id']}）": article
-        for article in saved_articles
-    }
-
-    selected_title = st.selectbox(
-    "編集する記事を選択",
-    list(article_options.keys()),
-    key="saved_article_selector_saved_articles"
-)
 
     selected_article = article_options[selected_title]
     article_id = selected_article["id"]
@@ -1578,7 +1503,6 @@ if saved_articles:
     quality_title_key = f"saved_quality_title_{article_id}"
     pending_revision_key = f"pending_saved_revision_{article_id}"
 
-    # 自動修正結果の保存キー
     auto_count_key = f"saved_auto_revision_count_{article_id}"
     auto_approved_key = f"saved_auto_approved_{article_id}"
     auto_result_key = f"saved_auto_result_{article_id}"
@@ -1668,7 +1592,6 @@ if saved_articles:
                 st.session_state[quality_body_key] = edited_body
                 st.session_state[quality_title_key] = edited_title.strip()
 
-                # 新しい品質チェックでは過去の自動修正結果をリセット
                 st.session_state.pop(auto_count_key, None)
                 st.session_state.pop(auto_approved_key, None)
                 st.session_state.pop(auto_result_key, None)
@@ -1723,10 +1646,8 @@ if saved_articles:
             try:
                 with st.spinner("グミが品質を確認しています..."):
 
-                    # 最初の判定
                     approved = is_quality_approved(quality_result)
 
-                    # 最大3回まで自動修正
                     while not approved and revision_count < 3:
 
                         with st.spinner(
@@ -1807,7 +1728,6 @@ if saved_articles:
                                 quality_result
                             )
 
-                # 結果をセッションに保存
                 st.session_state[pending_revision_key] = current_article
 
                 st.session_state[quality_key] = quality_result
@@ -1912,7 +1832,6 @@ if saved_articles:
 
 else:
     st.info("まだ保存された記事はありません。")
-
 
 
 st.divider()
