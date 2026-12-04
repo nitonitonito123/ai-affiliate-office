@@ -205,7 +205,9 @@ def upsert_monthly_stat(
 ):
     client = get_client()
 
-    if isinstance(report_month, date):
+    if isinstance(report_month, datetime):
+        month_date = report_month.date().replace(day=1)
+    elif isinstance(report_month, date):
         month_date = report_month.replace(day=1)
     else:
         month_date = date.fromisoformat(
@@ -216,7 +218,9 @@ def upsert_monthly_stat(
     commission = int(commission_yen or 0)
 
     if clicks < 0 or commission < 0:
-        raise ValueError("クリック数と報酬額は0以上で入力してください。")
+        raise ValueError(
+            "クリック数と報酬額は0以上で入力してください。"
+        )
 
     data = {
         "article_id": int(article_id),
@@ -232,6 +236,7 @@ def upsert_monthly_stat(
             data,
             on_conflict="article_id,report_month"
         )
+        .select("*")
         .execute()
     )
 
