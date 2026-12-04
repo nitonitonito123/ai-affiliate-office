@@ -1,5 +1,6 @@
 
 import time
+from datetime import date
 import streamlit as st
 from database import (
     init_db,
@@ -9,6 +10,7 @@ from database import (
     update_task_status,
     add_article,
     update_article,
+    update_article_tracking,
 )
 from google import genai
 from agents.team import STAFF
@@ -70,7 +72,6 @@ PR_DISCLOSURE = "※本記事にはアフィリエイト広告が含まれてい
 
 
 def normalize_product_info(item):
-    """DBから取得した商品情報を辞書に統一する。"""
     if not item:
         return None
 
@@ -97,7 +98,6 @@ def get_product_source(item):
 
 
 def is_product_verified(item):
-    """商品情報・URL・本人確認のすべてが揃った場合のみTrue。"""
     item = normalize_product_info(item)
     if not item or item.get("is_demo", False):
         return False
@@ -156,7 +156,6 @@ def has_affiliate_link_block(article):
 
 
 def extract_affiliate_block(article):
-    """記事末尾のアフィリエイトブロックをそのまま取り出す。"""
     if not article or AFFILIATE_BLOCK_START not in article:
         return ""
     tail = article.split(AFFILIATE_BLOCK_START, 1)[1]
@@ -227,7 +226,6 @@ def clear_saved_quality_state(article_id):
 
 
 def is_quality_approved(result):
-    """公開推奨で、根拠確認事項・プログラム警告が残っていない場合のみ承認。"""
     if not result:
         return False
 
@@ -272,6 +270,13 @@ def is_quality_approved(result):
         return False
 
     return True
+
+
+def safe_int(value):
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 # --------------------------------
@@ -325,14 +330,30 @@ st.divider()
 # --------------------------------
 
 st.header("📊 ダッシュボード")
+
 tasks = get_tasks()
 articles = get_articles()
+
 total_tasks = len(tasks)
-completed_tasks = sum(1 for task in tasks if task["status"] == "完了")
+completed_tasks = sum(1 for task in tasks if task.get("status") == "完了")
+published_articles = [
+    article for article in articles
+    if article.get("publication_status") == "公開済み"
+]
+total_clicks = sum(safe_int(a.get("click_count")) for a in articles)
+total_commission = sum(safe_int(a.get("commission_yen")) for a in articles)
+
 col1, col2, col3 = st.columns(3)
 col1.metric("登録タスク", total_tasks)
 col2.metric("完了タスク", completed_tasks)
 col3.metric("保存済み記事", len(articles))
+
+col4, col5, col6 = st.columns(3)
+col4.metric("公開済み記事", len(published_articles))
+col5.metric("総クリック数", f"{total_clicks:,}")
+col6.metric("累計報酬額", f"¥{total_commission:,}")
+
+st.caption("クリック数・報酬額は、ASPなどで確認した数値を記事ごとに手入力して集計します。")
 st.divider()
 
 
@@ -363,8 +384,8 @@ tasks = get_tasks()
 if tasks:
     for task in tasks:
         with st.expander(task["title"]):
-            st.write(f"担当：{task['staff']}")
-            st.write(f"優先度：{task['priority']}")
+            st.write(f"担当：{task.get('staff', '')}")
+            st.write(f"優先度：{task.get('priority', '')}")
             if task.get("details"):
                 st.write(f"詳細：{task['details']}")
             status_options = ["未着手", "進行中", "完了"]
@@ -487,7 +508,6 @@ a8_product_name = st.selectbox(
     key="a8_product_select",
 )
 
-# A8商品が選択された場合だけ登録フォームを表示する
 if a8_product_name != "選択しない":
     a8_product = A8_PRODUCTS[a8_product_name]
 
@@ -598,7 +618,11 @@ genre = st.selectbox(
     "記事ジャンル",
     ["商品紹介", "節約・お金", "生活・暮らし", "美容・健康", "趣味・エンタメ", "その他"],
 )
-length = st.selectbox("記事の長さ", ["短め（約1,000文字）", "標準（約2,000文字）", "長め（約3,000文字）"], index=1)
+length = st.selectbox(
+    "記事の長さ",
+    ["短め（約1,000文字）", "標準（約2,000文字）", "長め（約3,000文字）"],
+    index=1,
+)
 
 
 # --------------------------------
@@ -1148,10 +1172,118 @@ if saved_articles:
         st.info("一般記事のため、商品情報の紐付け・商品確認は不要です。")
 
     # --------------------------------
-    # 保存済み記事の品質チェック
+    # 公開・アクセス・報酬管理
     # --------------------------------
 
     st.divider()
+    st.subheader("📈 note公開・収益管理")
+    st.caption("noteに投稿した後、公開URLと実績を登録します。")
+
+    current_publication_status = selected_article.get("publication_status") or "未公開"
+    if current_publication_status not in ["未公開", "公開済み"]:
+        current_publication_status = "未公開"
+
+    tracking_url_key = f"tracking_url_{article_id}"
+    tracking_status_key = f"tracking_status_{article_id}"
+    tracking_date_key = f"tracking_date_{article_id}"
+    tracking_click_key = f"tracking_click_{article_id}"
+    tracking_commission_key = f"tracking_commission_{article_id}"
+
+    if tracking_url_key not in st.session_state:
+        st.session_state[tracking_url_key] = selected_article.get("note_url") or ""
+    if tracking_status_key not in st.session_state:
+        st.session_state[tracking_status_key] = current_publication_status
+
+    existing_date = selected_article.get("published_at")
+    if isinstance(existing_date, str):
+        try:
+            existing_date = date.fromisoformat(existing_date[:10])
+        except ValueError:
+            existing_date = None
+    if tracking_date_key not in st.session_state:
+        st.session_state[tracking_date_key] = existing_date or date.today()
+
+    if tracking_click_key not in st.session_state:
+        st.session_state[tracking_click_key] = safe_int(selected_article.get("click_count"))
+    if tracking_commission_key not in st.session_state:
+        st.session_state[tracking_commission_key] = safe_int(selected_article.get("commission_yen"))
+
+    st.radio(
+        "公開状態",
+        ["未公開", "公開済み"],
+        horizontal=True,
+        key=tracking_status_key,
+    )
+    st.text_input(
+        "note記事URL",
+        key=tracking_url_key,
+        placeholder="https://note.com/...",
+    )
+    st.date_input(
+        "公開日",
+        key=tracking_date_key,
+    )
+    st.number_input(
+        "クリック数",
+        min_value=0,
+        step=1,
+        key=tracking_click_key,
+        help="noteやASPで確認したクリック数を入力してください。",
+    )
+    st.number_input(
+        "発生報酬額（円）",
+        min_value=0,
+        step=100,
+        key=tracking_commission_key,
+        help="ASPで確認した発生報酬額を入力してください。",
+    )
+
+    if selected_article.get("note_url"):
+        st.link_button(
+            "🔗 登録済みのnote記事を開く",
+            selected_article["note_url"],
+            use_container_width=True,
+        )
+
+    if st.button(
+        "💾 公開・アクセス・報酬情報を保存",
+        key=f"save_tracking_{article_id}",
+        use_container_width=True,
+    ):
+        tracking_status = st.session_state[tracking_status_key]
+        tracking_url = st.session_state[tracking_url_key].strip()
+        tracking_date = st.session_state[tracking_date_key]
+        tracking_clicks = st.session_state[tracking_click_key]
+        tracking_commission = st.session_state[tracking_commission_key]
+
+        if tracking_status == "公開済み" and not tracking_url:
+            st.warning("公開済みにする場合はnote記事URLを入力してください。")
+        elif tracking_url and not (
+            tracking_url.startswith("https://note.com/")
+            or tracking_url.startswith("http://note.com/")
+        ):
+            st.warning("note記事URLを確認してください。https://note.com/ から始まるURLを入力してください。")
+        else:
+            try:
+                update_article_tracking(
+                    article_id=article_id,
+                    publication_status=tracking_status,
+                    note_url=tracking_url,
+                    published_at=tracking_date.isoformat() if tracking_status == "公開済み" else None,
+                    click_count=tracking_clicks,
+                    commission_yen=tracking_commission,
+                )
+                st.success("公開・アクセス・報酬情報を保存しました！")
+                st.rerun()
+            except Exception as e:
+                st.error(f"公開管理情報の保存エラー：{e}")
+
+    st.divider()
+
+    # --------------------------------
+    # 保存済み記事の品質チェック
+    # --------------------------------
+
     st.subheader("🔍 保存済み記事の品質チェック")
 
     if st.button("🔍 この保存済み記事を品質チェック", key=f"saved_check_button_{article_id}", use_container_width=True):
@@ -1300,7 +1432,13 @@ if saved_articles:
     st.subheader("📖 保存済み記事一覧")
     for article in saved_articles:
         with st.expander(article["title"]):
-            st.caption(f"状態：{article['status']}")
+            st.caption(f"状態：{article.get('status', '下書き')}")
+            publication_status = article.get("publication_status") or "未公開"
+            st.caption(f"公開状態：{publication_status}")
+            st.caption(f"クリック数：{safe_int(article.get('click_count')):,}")
+            st.caption(f"報酬額：¥{safe_int(article.get('commission_yen')):,}")
+            if article.get("note_url"):
+                st.markdown(f"[note記事を開く]({article['note_url']})")
             st.markdown(article["body"])
 else:
     st.info("まだ保存された記事はありません。")
@@ -1316,14 +1454,15 @@ st.markdown("""
 - 楽天アフィリエイトAPIとの連携強化
 - 商品リサーチの自動化
 - 商品紹介記事の品質チェック
-- アクセス数・収益分析
+- アクセス数・収益分析の強化
 - note投稿作業の効率化
 - A8.net提携商品のカタログ拡張
 """)
 st.caption(
     "現在は記事生成・保存・編集、タスク管理、商品リサーチ計画、楽天商品検索、"
     "手動商品登録、A8.net商品登録、商品情報確認、記事品質チェック、"
-    "AIによる記事自動修正、アフィリエイトリンク自動挿入機能を搭載しています。"
+    "AIによる記事自動修正、アフィリエイトリンク自動挿入、"
+    "note公開管理、クリック数・報酬額管理機能を搭載しています。"
 )
 
 
