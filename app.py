@@ -1,6 +1,7 @@
 
 import time
-from datetime import date
+from datetime import date, datetime
+
 import streamlit as st
 from database import (
     init_db,
@@ -11,6 +12,8 @@ from database import (
     add_article,
     update_article,
     update_article_tracking,
+    get_monthly_stats,
+    upsert_monthly_stat,
 )
 from google import genai
 from agents.team import STAFF
@@ -280,6 +283,58 @@ def safe_int(value):
 
 
 # --------------------------------
+# 月別実績の共通関数
+# --------------------------------
+
+def normalize_month(value):
+    if isinstance(value, datetime):
+        value = value.date()
+
+    if isinstance(value, date):
+        return value.replace(day=1)
+
+    return date.fromisoformat(str(value)[:10]).replace(day=1)
+
+
+def get_previous_month(month):
+    month = normalize_month(month)
+
+    if month.month == 1:
+        return date(month.year - 1, 12, 1)
+
+    return date(month.year, month.month - 1, 1)
+
+
+def get_recent_months(base_month, count=6):
+    months = []
+    current = normalize_month(base_month)
+
+    for _ in range(count):
+        months.append(current)
+        current = get_previous_month(current)
+
+    return list(reversed(months))
+
+
+def summarize_monthly_stats(stats, month):
+    target_month = normalize_month(month).isoformat()
+
+    matching = [
+        item for item in stats
+        if normalize_month(item.get("report_month")).isoformat() == target_month
+    ]
+
+    clicks = sum(safe_int(item.get("click_count")) for item in matching)
+    commission = sum(safe_int(item.get("commission_yen")) for item in matching)
+
+    return {
+        "click_count": clicks,
+        "commission_yen": commission,
+        "article_count": len(matching),
+    }
+
+
+# --------------------------------
 # 商品選択後のテーマ自動入力
 # --------------------------------
 
@@ -353,7 +408,215 @@ col4.metric("公開済み記事", len(published_articles))
 col5.metric("総クリック数", f"{total_clicks:,}")
 col6.metric("累計報酬額", f"¥{total_commission:,}")
 
-st.caption("クリック数・報酬額は、ASPなどで確認した数値を記事ごとに手入力して集計します。")
+st.caption("上記の総クリック数・累計報酬額は、記事ごとの累計実績です。月別実績とは別に管理します。")
+
+st.divider()
+
+
+# --------------------------------
+# 月別実績レポート
+# --------------------------------
+
+st.header("📅 月別実績レポート")
+st.caption(
+    "ASPなどの実績画面で確認したクリック数・発生報酬額を、"
+    "対象月と記事ごとに登録します。"
+)
+
+monthly_stats = get_monthly_stats()
+
+# 対象月を選択
+selected_report_month = st.date_input(
+    "集計する月",
+    value=date.today().replace(day=1),
+    key="monthly_report_month",
+)
+selected_report_month = normalize_month(selected_report_month)
+
+# 記事ごとの登録済み実績を取得
+monthly_article_options = {
+    f"{article.get('title', '無題の記事')}（ID：{article['id']}）": article
+    for article in articles
+}
+
+if monthly_article_options:
+    selected_monthly_article_label = st.selectbox(
+        "実績を登録する記事",
+        list(monthly_article_options.keys()),
+        key="monthly_article_selector",
+    )
+    selected_monthly_article = monthly_article_options[selected_monthly_article_label]
+    selected_monthly_article_id = int(selected_monthly_article["id"])
+
+    # 選択した記事・月の既存データ
+    existing_monthly_stat = next(
+        (
+            item for item in monthly_stats
+            if int(item.get("article_id", -1)) == selected_monthly_article_id
+            and normalize_month(item.get("report_month")) == selected_report_month
+        ),
+        None,
+    )
+
+    existing_monthly_clicks = safe_int(
+        existing_monthly_stat.get("click_count")
+    ) if existing_monthly_stat else 0
+
+    existing_monthly_commission = safe_int(
+        existing_monthly_stat.get("commission_yen")
+    ) if existing_monthly_stat else 0
+
+    st.caption(
+        f"対象記事：{selected_monthly_article.get('title', '無題の記事')} / "
+        f"対象月：{selected_report_month.strftime('%Y年%m月')}"
+    )
+
+    with st.form("monthly_stats_form"):
+        monthly_click_count = st.number_input(
+            "この月のクリック数",
+            min_value=0,
+            value=existing_monthly_clicks,
+            step=1,
+            key=f"monthly_click_{selected_monthly_article_id}_{selected_report_month.isoformat()}",
+        )
+
+        monthly_commission_yen = st.number_input(
+            "この月に発生した報酬額（円）",
+            min_value=0,
+            value=existing_monthly_commission,
+            step=100,
+            key=f"monthly_commission_{selected_monthly_article_id}_{selected_report_month.isoformat()}",
+        )
+
+        monthly_submit = st.form_submit_button(
+            "💾 この月の実績を保存・更新",
+            use_container_width=True,
+        )
+
+    if monthly_submit:
+        try:
+            upsert_monthly_stat(
+                article_id=selected_monthly_article_id,
+                report_month=selected_report_month,
+                click_count=monthly_click_count,
+                commission_yen=monthly_commission_yen,
+            )
+            st.success("月別実績を保存しました！")
+            st.rerun()
+        except Exception as e:
+            st.error(f"月別実績の保存エラー：{e}")
+
+else:
+    st.info("記事がまだ登録されていません。先に記事を作成・保存してください。")
+
+
+# --------------------------------
+# 月別集計・前月比較
+# --------------------------------
+
+st.subheader("📊 月別集計")
+
+current_month_summary = summarize_monthly_stats(
+    monthly_stats,
+    selected_report_month,
+)
+
+previous_month = get_previous_month(selected_report_month)
+previous_month_summary = summarize_monthly_stats(
+    monthly_stats,
+    previous_month,
+)
+
+current_clicks = current_month_summary["click_count"]
+current_commission = current_month_summary["commission_yen"]
+
+previous_clicks = previous_month_summary["click_count"]
+previous_commission = previous_month_summary["commission_yen"]
+
+metric1, metric2, metric3 = st.columns(3)
+metric1.metric(
+    f"{selected_report_month.strftime('%Y年%m月')}のクリック数",
+    f"{current_clicks:,}",
+    delta=f"{current_clicks - previous_clicks:+,}（前月比）",
+)
+metric2.metric(
+    f"{selected_report_month.strftime('%Y年%m月')}の報酬額",
+    f"¥{current_commission:,}",
+    delta=f"¥{current_commission - previous_commission:+,}（前月比）",
+)
+metric3.metric(
+    "実績登録記事数",
+    f"{current_month_summary['article_count']}件",
+)
+
+monthly_goal = 50000
+achievement_rate = current_commission / monthly_goal * 100
+
+st.subheader("🎯 月5万円の収益目標")
+
+goal_col1, goal_col2 = st.columns(2)
+goal_col1.metric(
+    "目標達成率",
+    f"{achievement_rate:.1f}%",
+)
+goal_col2.metric(
+    "目標までの残り",
+    f"¥{max(0, monthly_goal - current_commission):,}",
+)
+
+st.progress(min(achievement_rate / 100, 1.0))
+
+if current_commission >= monthly_goal:
+    st.success("月5万円の目標を達成しています！")
+else:
+    st.info(
+        f"現在の報酬額は¥{current_commission:,}です。"
+        f"目標まであと¥{monthly_goal - current_commission:,}です。"
+    )
+
+st.caption(
+    "月別実績は記事ごと・対象月ごとに登録した数値を集計しています。"
+    "記事ごとの累計実績とは別のデータです。"
+)
+
+
+# --------------------------------
+# 直近6か月の報酬推移
+# --------------------------------
+
+st.subheader("📈 直近6か月の報酬推移")
+
+recent_months = get_recent_months(selected_report_month, 6)
+
+chart_month_labels = []
+chart_commissions = []
+chart_clicks = []
+
+for month in recent_months:
+    summary = summarize_monthly_stats(monthly_stats, month)
+    chart_month_labels.append(month.strftime("%Y/%m"))
+    chart_commissions.append(summary["commission_yen"])
+    chart_clicks.append(summary["click_count"])
+
+chart_data = {
+    "月": chart_month_labels,
+    "報酬額（円）": chart_commissions,
+}
+
+st.bar_chart(
+    chart_data,
+    x="月",
+    y="報酬額（円）",
+)
+
+with st.expander("直近6か月の数値を確認する"):
+    for index, month_label in enumerate(chart_month_labels):
+        st.write(
+            f"**{month_label}**："
+            f"報酬 ¥{chart_commissions[index]:,} / "
+            f"クリック {chart_clicks[index]:,}"
+        )
+
 st.divider()
 
 
@@ -1177,7 +1440,7 @@ if saved_articles:
 
     st.divider()
     st.subheader("📈 note公開・収益管理")
-    st.caption("noteに投稿した後、公開URLと実績を登録します。")
+    st.caption("noteに投稿した後、公開URLと記事ごとの累計実績を登録します。")
 
     current_publication_status = selected_article.get("publication_status") or "未公開"
     if current_publication_status not in ["未公開", "公開済み"]:
@@ -1228,14 +1491,14 @@ if saved_articles:
         min_value=0,
         step=1,
         key=tracking_click_key,
-        help="noteやASPで確認したクリック数を入力してください。",
+        help="noteやASPで確認した記事ごとの累計クリック数を入力してください。",
     )
     st.number_input(
         "発生報酬額（円）",
         min_value=0,
         step=100,
         key=tracking_commission_key,
-        help="ASPで確認した発生報酬額を入力してください。",
+        help="ASPで確認した記事ごとの累計報酬額を入力してください。",
     )
 
     if selected_article.get("note_url"):
@@ -1462,7 +1725,8 @@ st.caption(
     "現在は記事生成・保存・編集、タスク管理、商品リサーチ計画、楽天商品検索、"
     "手動商品登録、A8.net商品登録、商品情報確認、記事品質チェック、"
     "AIによる記事自動修正、アフィリエイトリンク自動挿入、"
-    "note公開管理、クリック数・報酬額管理機能を搭載しています。"
+    "note公開管理、記事ごとの累計クリック数・報酬額管理、"
+    "月別クリック数・報酬額管理機能を搭載しています。"
 )
 
 
