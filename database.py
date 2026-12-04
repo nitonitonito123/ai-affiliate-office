@@ -1,4 +1,6 @@
 
+from datetime import date, datetime, timezone
+
 import streamlit as st
 from supabase import create_client
 
@@ -20,8 +22,10 @@ def get_client():
 
 def init_db():
     client = get_client()
+
     client.table("tasks").select("id").limit(1).execute()
     client.table("articles").select("id").limit(1).execute()
+    client.table("article_monthly_stats").select("id").limit(1).execute()
 
 
 # --------------------------------
@@ -41,6 +45,7 @@ def get_tasks():
 
 def add_task(title, staff="", details="", priority="中"):
     client = get_client()
+
     result = client.table("tasks").insert({
         "title": title,
         "staff": staff,
@@ -57,6 +62,7 @@ def add_task(title, staff="", details="", priority="中"):
 
 def update_task_status(task_id, status):
     client = get_client()
+
     result = (
         client.table("tasks")
         .update({"status": status})
@@ -68,6 +74,7 @@ def update_task_status(task_id, status):
 
 def delete_task(task_id):
     client = get_client()
+
     client.table("tasks").delete().eq("id", task_id).execute()
 
 
@@ -77,6 +84,7 @@ def delete_task(task_id):
 
 def get_articles():
     client = get_client()
+
     result = (
         client.table("articles")
         .select("*")
@@ -137,7 +145,7 @@ def update_article(
 
 
 # --------------------------------
-# note公開・収益管理
+# 記事の公開・実績管理
 # --------------------------------
 
 def update_article_tracking(
@@ -162,6 +170,68 @@ def update_article_tracking(
         client.table("articles")
         .update(data)
         .eq("id", article_id)
+        .execute()
+    )
+
+    return result.data
+
+
+# --------------------------------
+# 月別実績の取得
+# --------------------------------
+
+def get_monthly_stats():
+    client = get_client()
+
+    result = (
+        client.table("article_monthly_stats")
+        .select("*")
+        .order("report_month", desc=False)
+        .execute()
+    )
+
+    return result.data or []
+
+
+# --------------------------------
+# 月別実績の保存・更新
+# --------------------------------
+
+def upsert_monthly_stat(
+    article_id,
+    report_month,
+    click_count,
+    commission_yen
+):
+    client = get_client()
+
+    if isinstance(report_month, date):
+        month_date = report_month.replace(day=1)
+    else:
+        month_date = date.fromisoformat(
+            str(report_month)[:10]
+        ).replace(day=1)
+
+    clicks = int(click_count or 0)
+    commission = int(commission_yen or 0)
+
+    if clicks < 0 or commission < 0:
+        raise ValueError("クリック数と報酬額は0以上で入力してください。")
+
+    data = {
+        "article_id": int(article_id),
+        "report_month": month_date.isoformat(),
+        "click_count": clicks,
+        "commission_yen": commission,
+        "updated_at": datetime.now(timezone.utc).isoformat()
+    }
+
+    result = (
+        client.table("article_monthly_stats")
+        .upsert(
+            data,
+            on_conflict="article_id,report_month"
+        )
         .execute()
     )
 
