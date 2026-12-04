@@ -1,3 +1,4 @@
+
 import time
 import streamlit as st
 from database import (
@@ -76,7 +77,6 @@ def normalize_product_info(item):
     if isinstance(item, dict):
         return dict(item)
 
-    # JSONBは通常dictで返る。文字列JSONも念のため処理する。
     if isinstance(item, str):
         import json
         try:
@@ -124,11 +124,9 @@ def insert_affiliate_link(article, item):
     if not affiliate_url:
         return article
 
-    # 以前に挿入したブロックを削除
     if AFFILIATE_BLOCK_START in article:
         article = article.split(AFFILIATE_BLOCK_START, 1)[0].rstrip()
 
-    # 旧方式のリンクブロックも削除
     for old_heading in ("## 商品ページはこちら", "## 気になる方はこちら"):
         if old_heading in article:
             article = article.split(old_heading, 1)[0].rstrip()
@@ -271,7 +269,6 @@ def is_quality_approved(result):
         if any(normalized.startswith(marker) for marker in empty_markers):
             continue
 
-        # 空欄・「なし」以外の説明や箇条書きが残っていれば、保守的に未承認とする。
         return False
 
     return True
@@ -479,48 +476,70 @@ if selected_item:
 # --------------------------------
 
 st.subheader("🎯 A8.net 提携商品")
-st.caption("提携済み商品を選択すると、商品名とアフィリエイトURLを自動設定します。")
+st.caption("A8商品を使用する場合だけ選択してください。選択しなくても一般記事は通常どおり作成できます。")
+
+a8_product_options = ["選択しない"] + list(A8_PRODUCTS.keys())
 
 a8_product_name = st.selectbox(
     "紹介するA8商品を選択",
-    list(A8_PRODUCTS.keys()),
+    a8_product_options,
+    index=0,
     key="a8_product_select",
 )
-a8_product = A8_PRODUCTS[a8_product_name]
-st.write(f"選択商品：**{a8_product['name']}**")
-st.link_button("🔗 アフィリエイトリンクを確認", a8_product["affiliate_url"], use_container_width=True)
 
-with st.form("a8_product_register_form"):
-    a8_official_url = st.text_input(
-        "公式・通常の商品ページURL",
-        placeholder="商品の公式ページURLを入力してください",
-        help="アフィリエイトURLではなく、商品そのものを確認できるページを入力してください。",
+# A8商品が選択された場合だけ登録フォームを表示する
+if a8_product_name != "選択しない":
+    a8_product = A8_PRODUCTS[a8_product_name]
+
+    st.write(f"選択商品：**{a8_product['name']}**")
+    st.link_button(
+        "🔗 アフィリエイトリンクを確認",
+        a8_product["affiliate_url"],
+        use_container_width=True,
     )
-    a8_price = st.number_input("現在の商品価格（円）", min_value=0, value=0, step=500)
-    a8_shop = st.text_input("販売ショップ名", value="Re・De公式ショップ")
-    a8_register = st.form_submit_button("📦 このA8商品を記事作成に設定", use_container_width=True)
 
-if a8_register:
-    if not a8_official_url.strip():
-        st.warning("商品ページURLを入力してください。")
-    else:
-        st.session_state["selected_rakuten_item"] = {
-            "name": a8_product["name"],
-            "price": a8_price if a8_price > 0 else "未確認",
-            "shop_name": a8_shop.strip() or "未確認",
-            "review_average": "未確認",
-            "review_count": "未確認",
-            "affiliate_url": a8_product["affiliate_url"],
-            "url": a8_official_url.strip(),
-            "image": "",
-            "is_demo": False,
-            "source_type": a8_product["source_type"],
-            "verification_status": "未確認",
-            "verified_by_user": False,
-        }
-        st.session_state["apply_selected_item_to_topic"] = True
-        st.success(f"{a8_product['name']}を記事作成に設定しました！")
-        st.rerun()
+    with st.form("a8_product_register_form"):
+        a8_official_url = st.text_input(
+            "公式・通常の商品ページURL",
+            placeholder="商品の公式ページURLを入力してください",
+            help="アフィリエイトURLではなく、商品そのものを確認できるページを入力してください。",
+        )
+        a8_price = st.number_input(
+            "現在の商品価格（円）",
+            min_value=0,
+            value=0,
+            step=500,
+        )
+        a8_shop = st.text_input(
+            "販売ショップ名",
+            value="Re・De公式ショップ",
+        )
+        a8_register = st.form_submit_button(
+            "📦 このA8商品を記事作成に設定",
+            use_container_width=True,
+        )
+
+    if a8_register:
+        if not a8_official_url.strip():
+            st.warning("商品ページURLを入力してください。")
+        else:
+            st.session_state["selected_rakuten_item"] = {
+                "name": a8_product["name"],
+                "price": a8_price if a8_price > 0 else "未確認",
+                "shop_name": a8_shop.strip() or "未確認",
+                "review_average": "未確認",
+                "review_count": "未確認",
+                "affiliate_url": a8_product["affiliate_url"],
+                "url": a8_official_url.strip(),
+                "image": "",
+                "is_demo": False,
+                "source_type": a8_product["source_type"],
+                "verification_status": "未確認",
+                "verified_by_user": False,
+            }
+            st.session_state["apply_selected_item_to_topic"] = True
+            st.success(f"{a8_product['name']}を記事作成に設定しました！")
+            st.rerun()
 
 
 # --------------------------------
@@ -614,7 +633,7 @@ if st.button("🤖 ボボに記事を作成させる", use_container_width=True)
 価格：{selected_item.get("price", "未取得")}
 ショップ：{selected_item.get("shop_name", "未取得")}
 評価：{selected_item.get("review_average", "未取得")}
-口コミ件数：{selected_item.get("review_count", "未取得")}
+口コミ件数：{selected_item.get("review_count", "未確認")}
 """
                         article_rules = """
 【アフィリエイト記事の執筆条件】
@@ -1008,7 +1027,6 @@ if st.session_state.get("generated_article"):
                     st.stop()
 
                 title = get_article_title(generated_text)
-                # ★本文と商品情報を同時に保存
                 add_article(title, generated_text, product_info=generated_item)
                 clear_generated_session()
                 st.success("記事と商品情報を保存しました！")
@@ -1066,10 +1084,6 @@ if saved_articles:
 
     saved_article_type = detect_article_type(edited_body)
     st.caption(f"記事種類の判定：{saved_article_type}")
-
-    # --------------------------------
-    # 保存済み記事の商品情報復元・再紐付け
-    # --------------------------------
 
     saved_product_info = normalize_product_info(selected_article.get("product_info"))
 
@@ -1189,7 +1203,6 @@ if saved_articles:
             revision_count = 0
             approved = False
 
-            # 修正中も、同じ保存済み商品情報を使い続ける
             saved_product_info = normalize_product_info(selected_article.get("product_info"))
 
             try:
@@ -1272,7 +1285,6 @@ if saved_articles:
             st.warning("タイトルと本文を入力してください。")
         else:
             try:
-                # product_infoは通常更新では上書きせず、そのまま保持する
                 update_article(article_id, edited_title.strip(), edited_body.strip())
                 clear_saved_quality_state(article_id)
                 st.success("記事を更新・保存しました！")
