@@ -176,3 +176,52 @@ def update_article(
     )
 
     return result.data
+
+
+# --------------------------------
+# 記事の公開・アクセス・報酬情報更新
+# --------------------------------
+
+def update_article_tracking(
+    article_id,
+    publication_status="未公開",
+    note_url="",
+    published_at=None,
+    click_count=0,
+    commission_yen=0
+):
+    client = get_client()
+
+    try:
+        click_count = max(0, int(click_count or 0))
+        commission_yen = max(0, int(commission_yen or 0))
+    except (TypeError, ValueError):
+        raise ValueError(
+            "クリック数と報酬額は0以上の整数で入力してください。"
+        )
+
+    if publication_status not in ["未公開", "公開済み"]:
+        raise ValueError("公開状態の指定が正しくありません。")
+
+    data = {
+        "publication_status": publication_status,
+        "note_url": (note_url or "").strip() or None,
+        "published_at": published_at or None,
+        "click_count": click_count,
+        "commission_yen": commission_yen
+    }
+
+    result = (
+        client.table("articles")
+        .update(data)
+        .eq("id", article_id)
+        .select("*")
+        .execute()
+    )
+
+    if not result.data:
+        raise RuntimeError(
+            "公開管理情報の保存結果を確認できませんでした。"
+        )
+
+    return result.data[0]
