@@ -26,6 +26,7 @@ def init_db():
     client.table("tasks").select("id").limit(1).execute()
     client.table("articles").select("id").limit(1).execute()
     client.table("article_monthly_stats").select("id").limit(1).execute()
+    client.table("a8_daily_stats").select("id").limit(1).execute()
 
 
 # --------------------------------
@@ -34,12 +35,14 @@ def init_db():
 
 def get_tasks():
     client = get_client()
+
     result = (
         client.table("tasks")
         .select("*")
         .order("id", desc=True)
         .execute()
     )
+
     return result.data or []
 
 
@@ -69,6 +72,7 @@ def update_task_status(task_id, status):
         .eq("id", task_id)
         .execute()
     )
+
     return result.data
 
 
@@ -91,6 +95,7 @@ def get_articles():
         .order("id", desc=True)
         .execute()
     )
+
     return result.data or []
 
 
@@ -241,3 +246,169 @@ def upsert_monthly_stat(
     )
 
     return result.data
+
+
+# --------------------------------
+# A8実績：数値変換
+# --------------------------------
+
+def _a8_int(value):
+    if value is None:
+        return 0
+
+    text_value = str(value).strip()
+
+    if text_value in ("", "-", "－", "None", "nan"):
+        return 0
+
+    text_value = (
+        text_value
+        .replace(",", "")
+        .replace("円", "")
+        .replace("件", "")
+        .strip()
+    )
+
+    try:
+        return int(float(text_value))
+    except (ValueError, TypeError):
+        return 0
+
+
+def _a8_date(value):
+    if isinstance(value, datetime):
+        return value.date()
+
+    if isinstance(value, date):
+        return value
+
+    return date.fromisoformat(str(value)[:10])
+
+
+# --------------------------------
+# A8日別実績：保存・更新
+# --------------------------------
+
+def upsert_a8_daily_stats(rows):
+    """
+    A8の日別レポートを保存する。
+
+    同一サイト・同一プログラム・同一日付は
+    上書き更新するため、再取り込みによる二重計上を防ぐ。
+    """
+
+    client = get_client()
+
+    if not rows:
+        return []
+
+    now = datetime.now(timezone.utc).isoformat()
+
+    records = []
+
+    for row in rows:
+        report_date = _a8_date(row.get("report_date"))
+
+        site_name = str(row.get("site_name", "")).strip()
+        program_name = str(row.get("program_name", "")).strip()
+
+        if not site_name or not program_name:
+            raise ValueError(
+                "A8のサイト名とプログラム名が必要です。"
+            )
+
+        records.append({
+            "site_name": site_name,
+            "program_name": program_name,
+            "report_date": report_date.isoformat(),
+            "impression_count": _a8_int(
+                row.get("impression_count")
+            ),
+            "click_count": _a8_int(
+                row.get("click_count")
+            ),
+            "ctr": str(row.get("ctr") or ""),
+            "occurrence_count": _a8_int(
+                row.get("occurrence_count")
+            ),
+            "occurrence_amount": _a8_int(
+                row.get("occurrence_amount")
+            ),
+            "cvr": str(row.get("cvr") or ""),
+            "epc": str(row.get("epc") or ""),
+            "confirmed_count": _a8_int(
+                row.get("confirmed_count")
+            ),
+            "confirmed_amount": _a8_int(
+                row.get("confirmed_amount")
+            ),
+            "confirmed_rate": str(
+                row.get("confirmed_rate") or ""
+            ),
+            "cancelled_count": _a8_int(
+                row.get("cancelled_count")
+            ),
+            "cancelled_amount": _a8_int(
+                row.get("cancelled_amount")
+            ),
+            "unconfirmed_count": _a8_int(
+                row.get("unconfirmed_count")
+            ),
+            "unconfirmed_amount": _a8_int(
+                row.get("unconfirmed_amount")
+            ),
+            "updated_at": now
+        })
+
+    result = (
+        client.table("a8_daily_stats")
+        .upsert(
+            records,
+            on_conflict="site_name,program_name,report_date"
+        )
+        .select("*")
+        .execute()
+    )
+
+    return result.data or []
+
+
+# --------------------------------
+# A8日別実績：取得
+# --------------------------------
+
+def get_a8_daily_stats(
+    site_name=None,
+    program_name=None,
+    start_date=None,
+    end_date=None
+):
+    client = get_client()
+
+    query = (
+        client.table("a8_daily_stats")
+        .select("*")
+        .order("report_date", desc=False)
+    )
+
+    if site_name:
+        query = query.eq("site_name", site_name)
+
+    if program_name:
+        query = query.eq("program_name", program_name)
+
+    if start_date:
+        query = query.gte(
+            "report_date",
+            _a8_date(start_date).isoformat()
+        )
+
+    if end_date:
+        query = query.lte(
+            "report_date",
+            _a8_date(end_date).isoformat()
+        )
+
+    result = query.execute()
+
+    return result.data or []
