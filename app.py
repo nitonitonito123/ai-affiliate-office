@@ -338,6 +338,60 @@ def summarize_monthly_stats(stats, month):
     }
 
 
+def summarize_a8_month(stats, month):
+    target_month = normalize_month(month)
+
+    matching = next(
+        (
+            item for item in stats
+            if normalize_month(item.get("report_month")) == target_month
+        ),
+        None,
+    )
+
+    if not matching:
+        return {
+            "impression_count": 0,
+            "click_count": 0,
+            "occurrence_count": 0,
+            "occurrence_amount": 0,
+            "confirmed_count": 0,
+            "confirmed_amount": 0,
+            "cancelled_count": 0,
+            "cancelled_amount": 0,
+            "unconfirmed_count": 0,
+            "unconfirmed_amount": 0,
+        }
+
+    numeric_fields = (
+        "impression_count",
+        "click_count",
+        "occurrence_count",
+        "occurrence_amount",
+        "confirmed_count",
+        "confirmed_amount",
+        "cancelled_count",
+        "cancelled_amount",
+        "unconfirmed_count",
+        "unconfirmed_amount",
+    )
+
+    return {
+        field: safe_int(matching.get(field))
+        for field in numeric_fields
+    }
+
+
+def calculate_monthly_change(current, previous):
+    if previous == 0:
+        if current == 0:
+            return "±0.0%"
+        return "前月実績なし"
+
+    change = (current - previous) / previous * 100
+    return f"{change:+.1f}%"
+
+
 # --------------------------------
 # A8.net CSV読み込み関数
 # --------------------------------
@@ -441,14 +495,13 @@ def parse_a8_csv(uploaded_file):
     raw_bytes = uploaded_file.getvalue()
 
     decoded_text = None
-    decode_errors = []
 
     for encoding in ("cp932", "utf-8-sig", "shift_jis", "utf-8"):
         try:
             decoded_text = raw_bytes.decode(encoding)
             break
-        except UnicodeDecodeError as error:
-            decode_errors.append(str(error))
+        except UnicodeDecodeError:
+            continue
 
     if decoded_text is None:
         raise ValueError("CSVファイルの文字コードを判定できませんでした。")
@@ -544,48 +597,20 @@ def parse_a8_csv(uploaded_file):
 
         record = {
             "report_month": report_month.isoformat(),
-            "impression_count": parse_a8_number(
-                row[header_map["impression_count"]]
-            ),
-            "click_count": parse_a8_number(
-                row[header_map["click_count"]]
-            ),
-            "ctr": parse_a8_percentage(
-                row[header_map["ctr"]]
-            ),
-            "occurrence_count": parse_a8_number(
-                row[header_map["occurrence_count"]]
-            ),
-            "occurrence_amount": parse_a8_number(
-                row[header_map["occurrence_amount"]]
-            ),
-            "cvr": parse_a8_percentage(
-                row[header_map["cvr"]]
-            ),
-            "epc": parse_a8_percentage(
-                row[header_map["epc"]]
-            ),
-            "confirmed_count": parse_a8_number(
-                row[header_map["confirmed_count"]]
-            ),
-            "confirmed_amount": parse_a8_number(
-                row[header_map["confirmed_amount"]]
-            ),
-            "confirmed_rate": parse_a8_percentage(
-                row[header_map["confirmed_rate"]]
-            ),
-            "cancelled_count": parse_a8_number(
-                row[header_map["cancelled_count"]]
-            ),
-            "cancelled_amount": parse_a8_number(
-                row[header_map["cancelled_amount"]]
-            ),
-            "unconfirmed_count": parse_a8_number(
-                row[header_map["unconfirmed_count"]]
-            ),
-            "unconfirmed_amount": parse_a8_number(
-                row[header_map["unconfirmed_amount"]]
-            ),
+            "impression_count": parse_a8_number(row[header_map["impression_count"]]),
+            "click_count": parse_a8_number(row[header_map["click_count"]]),
+            "ctr": parse_a8_percentage(row[header_map["ctr"]]),
+            "occurrence_count": parse_a8_number(row[header_map["occurrence_count"]]),
+            "occurrence_amount": parse_a8_number(row[header_map["occurrence_amount"]]),
+            "cvr": parse_a8_percentage(row[header_map["cvr"]]),
+            "epc": parse_a8_percentage(row[header_map["epc"]]),
+            "confirmed_count": parse_a8_number(row[header_map["confirmed_count"]]),
+            "confirmed_amount": parse_a8_number(row[header_map["confirmed_amount"]]),
+            "confirmed_rate": parse_a8_percentage(row[header_map["confirmed_rate"]]),
+            "cancelled_count": parse_a8_number(row[header_map["cancelled_count"]]),
+            "cancelled_amount": parse_a8_number(row[header_map["cancelled_amount"]]),
+            "unconfirmed_count": parse_a8_number(row[header_map["unconfirmed_count"]]),
+            "unconfirmed_amount": parse_a8_number(row[header_map["unconfirmed_amount"]]),
         }
 
         parsed_records.append(record)
@@ -596,7 +621,6 @@ def parse_a8_csv(uploaded_file):
             "CSVの年月表記を確認してください。"
         )
 
-    # 同じ月が複数行にある場合は、最後の行を採用する
     unique_records = {}
     for record in parsed_records:
         unique_records[record["report_month"]] = record
@@ -995,7 +1019,7 @@ if a8_uploaded_file is not None:
 
 
 # --------------------------------
-# A8.net 保存済み月別実績
+# A8.net 保存済み月別実績・分析
 # --------------------------------
 
 st.subheader("📈 A8.net 保存済み月別実績")
@@ -1015,7 +1039,7 @@ try:
         ]
 
         selected_a8_month = st.selectbox(
-            "確認するA8.netの対象月",
+            "分析するA8.netの対象月",
             a8_month_options,
             index=len(a8_month_options) - 1,
             format_func=lambda value: value.strftime("%Y年%m月"),
@@ -1030,41 +1054,183 @@ try:
             None,
         )
 
+        current_a8 = summarize_a8_month(a8_saved_stats, selected_a8_month)
+        previous_a8_month = get_previous_month(selected_a8_month)
+        previous_a8 = summarize_a8_month(a8_saved_stats, previous_a8_month)
+
+        st.caption(
+            f"対象月：{selected_a8_month.strftime('%Y年%m月')} / "
+            f"前月：{previous_a8_month.strftime('%Y年%m月')}"
+        )
+
         if selected_a8_record:
             st.caption(
-                f"対象月：{selected_a8_month.strftime('%Y年%m月')} / "
                 f"更新元：{selected_a8_record.get('source_filename') or '未記録'}"
             )
 
-            a8_col1, a8_col2, a8_col3 = st.columns(3)
-            a8_col1.metric(
-                "クリック数",
-                f"{safe_int(selected_a8_record.get('click_count')):,}",
-            )
-            a8_col2.metric(
-                "発生金額",
-                f"¥{safe_int(selected_a8_record.get('occurrence_amount')):,}",
-            )
-            a8_col3.metric(
-                "確定金額",
-                f"¥{safe_int(selected_a8_record.get('confirmed_amount')):,}",
+        # 今月の主要実績
+        st.markdown("#### 今月のA8.net実績")
+
+        a8_col1, a8_col2, a8_col3 = st.columns(3)
+        a8_col1.metric(
+            "クリック数",
+            f"{current_a8['click_count']:,}",
+        )
+        a8_col2.metric(
+            "発生金額",
+            f"¥{current_a8['occurrence_amount']:,}",
+        )
+        a8_col3.metric(
+            "確定金額",
+            f"¥{current_a8['confirmed_amount']:,}",
+        )
+
+        a8_col4, a8_col5, a8_col6 = st.columns(3)
+        a8_col4.metric(
+            "発生件数",
+            f"{current_a8['occurrence_count']:,}件",
+        )
+        a8_col5.metric(
+            "確定件数",
+            f"{current_a8['confirmed_count']:,}件",
+        )
+        a8_col6.metric(
+            "未確定件数",
+            f"{current_a8['unconfirmed_count']:,}件",
+        )
+
+        # 前月比較
+        st.divider()
+        st.markdown("#### 🔁 前月との比較")
+
+        comparison_col1, comparison_col2, comparison_col3 = st.columns(3)
+
+        comparison_col1.metric(
+            "クリック数",
+            f"{current_a8['click_count']:,}",
+            delta=calculate_monthly_change(
+                current_a8["click_count"],
+                previous_a8["click_count"],
+            ),
+            help=f"前月のクリック数：{previous_a8['click_count']:,}",
+        )
+
+        comparison_col2.metric(
+            "発生金額",
+            f"¥{current_a8['occurrence_amount']:,}",
+            delta=calculate_monthly_change(
+                current_a8["occurrence_amount"],
+                previous_a8["occurrence_amount"],
+            ),
+            help=f"前月の発生金額：¥{previous_a8['occurrence_amount']:,}",
+        )
+
+        comparison_col3.metric(
+            "確定金額",
+            f"¥{current_a8['confirmed_amount']:,}",
+            delta=calculate_monthly_change(
+                current_a8["confirmed_amount"],
+                previous_a8["confirmed_amount"],
+            ),
+            help=f"前月の確定金額：¥{previous_a8['confirmed_amount']:,}",
+        )
+
+        st.caption(
+            "前月実績が0の場合、増減率は計算できないため「前月実績なし」と表示します。"
+        )
+
+        # 月5万円目標
+        st.divider()
+        st.markdown("#### 🎯 A8.net 月5万円の収益目標")
+
+        a8_monthly_goal = 50000
+        a8_confirmed_amount = current_a8["confirmed_amount"]
+        a8_goal_rate = a8_confirmed_amount / a8_monthly_goal * 100
+        a8_remaining = max(0, a8_monthly_goal - a8_confirmed_amount)
+
+        goal_col1, goal_col2, goal_col3 = st.columns(3)
+
+        goal_col1.metric(
+            "確定報酬",
+            f"¥{a8_confirmed_amount:,}",
+        )
+        goal_col2.metric(
+            "目標達成率",
+            f"{a8_goal_rate:.1f}%",
+        )
+        goal_col3.metric(
+            "目標までの残り",
+            f"¥{a8_remaining:,}",
+        )
+
+        st.progress(min(a8_goal_rate / 100, 1.0))
+
+        if a8_confirmed_amount >= a8_monthly_goal:
+            st.success("A8.netの確定報酬で月5万円の目標を達成しています！")
+        else:
+            st.info(
+                f"確定報酬は現在¥{a8_confirmed_amount:,}です。"
+                f"月5万円まであと¥{a8_remaining:,}です。"
             )
 
-            a8_col4, a8_col5, a8_col6 = st.columns(3)
-            a8_col4.metric(
-                "発生件数",
-                f"{safe_int(selected_a8_record.get('occurrence_count')):,}件",
-            )
-            a8_col5.metric(
-                "確定件数",
-                f"{safe_int(selected_a8_record.get('confirmed_count')):,}件",
-            )
-            a8_col6.metric(
-                "未確定件数",
-                f"{safe_int(selected_a8_record.get('unconfirmed_count')):,}件",
-            )
+        st.caption(
+            "目標達成率は確定金額を基準にしています。"
+            "発生金額・未確定金額は、広告主による承認前のため含めていません。"
+        )
 
-        st.markdown("#### A8.net 月別一覧")
+        # 直近6か月の推移
+        st.divider()
+        st.markdown("#### 📊 A8.net 直近6か月の推移")
+
+        a8_recent_months = get_recent_months(selected_a8_month, 6)
+
+        a8_chart_rows = []
+        for month in a8_recent_months:
+            summary = summarize_a8_month(a8_saved_stats, month)
+            a8_chart_rows.append({
+                "月": month.strftime("%Y/%m"),
+                "クリック数": summary["click_count"],
+                "発生金額": summary["occurrence_amount"],
+                "確定金額": summary["confirmed_amount"],
+            })
+
+        a8_click_chart = {
+            "月": [item["月"] for item in a8_chart_rows],
+            "クリック数": [item["クリック数"] for item in a8_chart_rows],
+        }
+
+        st.markdown("**クリック数の推移**")
+        st.line_chart(
+            a8_click_chart,
+            x="月",
+            y="クリック数",
+        )
+
+        a8_revenue_chart = {
+            "月": [item["月"] for item in a8_chart_rows],
+            "発生金額": [item["発生金額"] for item in a8_chart_rows],
+            "確定金額": [item["確定金額"] for item in a8_chart_rows],
+        }
+
+        st.markdown("**発生金額・確定金額の推移**")
+        st.bar_chart(
+            a8_revenue_chart,
+            x="月",
+            y=["発生金額", "確定金額"],
+        )
+
+        with st.expander("直近6か月の数値を確認する"):
+            for item in a8_chart_rows:
+                st.write(
+                    f"**{item['月']}**："
+                    f"クリック {item['クリック数']:,} / "
+                    f"発生 ¥{item['発生金額']:,} / "
+                    f"確定 ¥{item['確定金額']:,}"
+                )
+
+        # 保存済み一覧
+        st.divider()
+        st.markdown("#### 📋 A8.net 月別実績一覧")
 
         a8_table_rows = []
         for item in a8_saved_stats:
@@ -1087,30 +1253,6 @@ try:
             a8_table_rows,
             use_container_width=True,
             hide_index=True,
-        )
-
-        st.markdown("#### A8.net 直近6か月の発生金額")
-
-        a8_recent = a8_saved_stats[-6:]
-        a8_chart_data = {
-            "月": [
-                normalize_month(item.get("report_month")).strftime("%Y/%m")
-                for item in a8_recent
-            ],
-            "発生金額（円）": [
-                safe_int(item.get("occurrence_amount"))
-                for item in a8_recent
-            ],
-            "確定金額（円）": [
-                safe_int(item.get("confirmed_amount"))
-                for item in a8_recent
-            ],
-        }
-
-        st.bar_chart(
-            a8_chart_data,
-            x="月",
-            y=["発生金額（円）", "確定金額（円）"],
         )
 
         st.caption(
