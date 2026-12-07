@@ -27,6 +27,7 @@ def init_db():
     client.table("articles").select("id").limit(1).execute()
     client.table("article_monthly_stats").select("id").limit(1).execute()
     client.table("a8_daily_stats").select("id").limit(1).execute()
+    client.table("a8_monthly_stats").select("id").limit(1).execute()
 
 
 # --------------------------------
@@ -78,7 +79,6 @@ def update_task_status(task_id, status):
 
 def delete_task(task_id):
     client = get_client()
-
     client.table("tasks").delete().eq("id", task_id).execute()
 
 
@@ -182,7 +182,7 @@ def update_article_tracking(
 
 
 # --------------------------------
-# 月別実績の取得
+# 記事別月次実績
 # --------------------------------
 
 def get_monthly_stats():
@@ -197,10 +197,6 @@ def get_monthly_stats():
 
     return result.data or []
 
-
-# --------------------------------
-# 月別実績の保存・更新
-# --------------------------------
 
 def upsert_monthly_stat(
     article_id,
@@ -266,6 +262,7 @@ def _a8_int(value):
         .replace(",", "")
         .replace("円", "")
         .replace("件", "")
+        .replace("%", "")
         .strip()
     )
 
@@ -285,25 +282,32 @@ def _a8_date(value):
     return date.fromisoformat(str(value)[:10])
 
 
+def _a8_month(value):
+    if isinstance(value, datetime):
+        return value.date().replace(day=1)
+
+    if isinstance(value, date):
+        return value.replace(day=1)
+
+    value = str(value).strip()
+
+    if len(value) == 7:
+        return date.fromisoformat(value + "-01")
+
+    return date.fromisoformat(value[:10]).replace(day=1)
+
+
 # --------------------------------
 # A8日別実績：保存・更新
 # --------------------------------
 
 def upsert_a8_daily_stats(rows):
-    """
-    A8の日別レポートを保存する。
-
-    同一サイト・同一プログラム・同一日付は
-    上書き更新するため、再取り込みによる二重計上を防ぐ。
-    """
-
     client = get_client()
 
     if not rows:
         return []
 
     now = datetime.now(timezone.utc).isoformat()
-
     records = []
 
     for row in rows:
@@ -407,6 +411,115 @@ def get_a8_daily_stats(
         query = query.lte(
             "report_date",
             _a8_date(end_date).isoformat()
+        )
+
+    result = query.execute()
+
+    return result.data or []
+
+
+# --------------------------------
+# A8月別実績：保存・更新
+# --------------------------------
+
+def upsert_a8_monthly_stats(rows, source_filename=""):
+    """
+    A8期間別レポートの月別実績を保存する。
+    同じ年月は上書きし、再取り込みによる二重計上を防ぐ。
+    """
+
+    client = get_client()
+
+    if not rows:
+        return []
+
+    now = datetime.now(timezone.utc).isoformat()
+    records = []
+
+    for row in rows:
+        report_month = _a8_month(row.get("report_month"))
+
+        records.append({
+            "report_month": report_month.isoformat(),
+            "impression_count": _a8_int(
+                row.get("impression_count")
+            ),
+            "click_count": _a8_int(
+                row.get("click_count")
+            ),
+            "ctr": str(row.get("ctr") or ""),
+            "occurrence_count": _a8_int(
+                row.get("occurrence_count")
+            ),
+            "occurrence_amount": _a8_int(
+                row.get("occurrence_amount")
+            ),
+            "cvr": str(row.get("cvr") or ""),
+            "epc": str(row.get("epc") or ""),
+            "confirmed_count": _a8_int(
+                row.get("confirmed_count")
+            ),
+            "confirmed_amount": _a8_int(
+                row.get("confirmed_amount")
+            ),
+            "confirmed_rate": str(
+                row.get("confirmed_rate") or ""
+            ),
+            "cancelled_count": _a8_int(
+                row.get("cancelled_count")
+            ),
+            "cancelled_amount": _a8_int(
+                row.get("cancelled_amount")
+            ),
+            "unconfirmed_count": _a8_int(
+                row.get("unconfirmed_count")
+            ),
+            "unconfirmed_amount": _a8_int(
+                row.get("unconfirmed_amount")
+            ),
+            "source_filename": source_filename,
+            "updated_at": now
+        })
+
+    result = (
+        client.table("a8_monthly_stats")
+        .upsert(
+            records,
+            on_conflict="report_month"
+        )
+        .select("*")
+        .execute()
+    )
+
+    return result.data or []
+
+
+# --------------------------------
+# A8月別実績：取得
+# --------------------------------
+
+def get_a8_monthly_stats(
+    start_month=None,
+    end_month=None
+):
+    client = get_client()
+
+    query = (
+        client.table("a8_monthly_stats")
+        .select("*")
+        .order("report_month", desc=False)
+    )
+
+    if start_month:
+        query = query.gte(
+            "report_month",
+            _a8_month(start_month).isoformat()
+        )
+
+    if end_month:
+        query = query.lte(
+            "report_month",
+            _a8_month(end_month).isoformat()
         )
 
     result = query.execute()
