@@ -203,6 +203,34 @@ def detect_article_type(body):
 
 
 def clear_generated_session():
+def clear_article_session(article_id):
+    article_id = str(article_id)
+
+    # 品質チェック関連
+    clear_saved_quality_state(article_id)
+
+    # 編集内容・公開管理関連
+    session_keys = (
+        f"saved_title_{article_id}",
+        f"saved_body_{article_id}",
+        f"tracking_url_{article_id}",
+        f"tracking_status_{article_id}",
+        f"tracking_date_{article_id}",
+        f"tracking_click_{article_id}",
+        f"tracking_commission_{article_id}",
+    )
+
+    for key in session_keys:
+        st.session_state.pop(key, None)
+
+    # 月別実績フォームの入力状態
+    for key in list(st.session_state.keys()):
+        if key.startswith((
+            f"monthly_click_{article_id}_",
+            f"monthly_commission_{article_id}_",
+        )):
+            st.session_state.pop(key, None)
+
     for key in (
         "generated_article",
         "generated_article_type",
