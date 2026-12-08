@@ -149,6 +149,33 @@ def update_article(
     return result.data
 
 
+def delete_article(article_id):
+    """
+    記事と、その記事に紐づく月別実績を削除する。
+    削除前の確認は app.py 側で行う。
+    """
+
+    client = get_client()
+
+    # 先に記事別月次実績を削除
+    (
+        client.table("article_monthly_stats")
+        .delete()
+        .eq("article_id", article_id)
+        .execute()
+    )
+
+    # 記事本体を削除
+    result = (
+        client.table("articles")
+        .delete()
+        .eq("id", article_id)
+        .execute()
+    )
+
+    return result.data
+
+
 # --------------------------------
 # 記事の公開・実績管理
 # --------------------------------
