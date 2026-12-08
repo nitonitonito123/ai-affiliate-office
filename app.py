@@ -2360,7 +2360,7 @@ if saved_articles:
         st.metric("自動修正回数", f"{st.session_state[auto_count_key]}回")
         if st.session_state.get(auto_approved_key):
             st.success("最終判定：公開推奨")
-        else:
+        else:i
             st.warning("最終判定：人間による確認が必要です。指摘内容を確認してください。")
         if st.session_state.get(auto_result_key):
             with st.expander("📋 自動修正後のグミの判定結果"):
@@ -2389,6 +2389,7 @@ if saved_articles:
     # --------------------------------
     # 保存済み記事の削除
     # --------------------------------
+
 
     st.divider()
     st.subheader("🗑️ 保存済み記事の削除")
@@ -2446,6 +2447,7 @@ if saved_articles:
             ):
                 st.session_state.pop(confirm_delete_key, None)
                 st.rerun()
+
 
     # --------------------------------
     # 保存済み記事一覧
