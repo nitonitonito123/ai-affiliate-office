@@ -1275,7 +1275,71 @@ try:
                     f"確定 ¥{item['確定金額']:,}"
                 )
 
-        # 保存済み一覧
+
+    # --------------------------------
+    # 保存済み記事の削除
+    # --------------------------------
+
+    st.divider()
+    st.subheader("🗑️ 保存済み記事の削除")
+
+    st.warning(
+        "削除した記事は元に戻せません。"
+        "記事に紐づく月別クリック数・報酬実績も一緒に削除されます。"
+    )
+
+    confirm_delete_key = "confirm_delete_article_id"
+
+    if st.button(
+        "🗑️ この記事を削除する",
+        key=f"delete_article_button_{article_id}",
+        use_container_width=True,
+    ):
+        st.session_state[confirm_delete_key] = str(article_id)
+        st.rerun()
+
+    
+    if st.session_state.get(confirm_delete_key) == str(article_id):
+        st.error(
+            f"本当に「{selected_article.get('title', '無題の記事')}」を削除しますか？"
+        )
+
+        st.caption(
+            "この記事の本文・商品情報・公開管理情報・"
+            "関連する月別実績が削除されます。"
+        )
+
+        delete_col1, delete_col2 = st.columns(2)
+
+        with delete_col1:
+            if st.button(
+                "削除を確定する",
+                key=f"confirm_delete_{article_id}",
+                type="primary",
+                use_container_width=True,
+            ):
+                try:
+                    delete_article(article_id)
+                    clear_article_session(article_id)
+                    st.session_state.pop(confirm_delete_key, None)
+
+                    st.success("記事と関連する月別実績を削除しました。")
+                    st.rerun()
+
+                except Exception as e:
+                    st.error(f"記事の削除に失敗しました：{e}")
+
+        with delete_col2:
+            if st.button(
+                "キャンセル",
+                key=f"cancel_delete_{article_id}",
+                use_container_width=True,
+            ):
+                st.session_state.pop(confirm_delete_key, None)
+                st.rerun()
+
+
+
         st.divider()
         st.markdown("#### 📋 A8.net 月別実績一覧")
 
