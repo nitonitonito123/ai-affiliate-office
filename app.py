@@ -202,7 +202,24 @@ def detect_article_type(body):
     return "一般記事"
 
 
+
 def clear_generated_session():
+    for key in (
+        "generated_article",
+        "generated_article_type",
+        "generated_selected_item",
+        "quality_result",
+        "original_generated_article",
+        "previous_quality_result",
+        "generation_time",
+        "quality_time",
+        "revision_time",
+        "auto_quality_revision_count",
+        "auto_quality_approved",
+    ):
+        st.session_state.pop(key, None)
+
+
 def clear_article_session(article_id):
     article_id = str(article_id)
 
@@ -230,6 +247,7 @@ def clear_article_session(article_id):
             f"monthly_commission_{article_id}_",
         )):
             st.session_state.pop(key, None)
+
 
     for key in (
         "generated_article",
