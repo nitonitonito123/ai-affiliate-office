@@ -13,6 +13,7 @@ from database import (
     update_task_status,
     add_article,
     update_article,
+    delete_article,
     update_article_tracking,
     get_monthly_stats,
     upsert_monthly_stat,
