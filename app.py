@@ -1733,6 +1733,7 @@ noteに掲載する完成度の高い記事を作成してください。
                         else:
                             raise
 
+                    
                     generated_text = response.text or ""
                     if not generated_text.strip():
                         st.error("記事を生成できませんでした。")
@@ -1743,21 +1744,20 @@ noteに掲載する完成度の高い記事を作成してください。
                                 st.error("記事は生成されましたが、アフィリエイトリンクを挿入できませんでした。")
                                 st.stop()
 
-                        
-elapsed = time.perf_counter() - start_time
+                        elapsed = time.perf_counter() - start_time
 
-# 前回の記事表示データをリセット
-st.session_state.pop("generated_article_preview_0", None)
+                        # 前回の記事表示データをリセット
+                        st.session_state.pop("generated_article_preview_0", None)
 
-st.session_state["generated_article"] = generated_text
-st.session_state["generated_article_type"] = article_type
-st.session_state["generated_selected_item"] = (
-    dict(selected_item) if article_type == "アフィリエイト記事" else None
-)
-
+                        st.session_state["generated_article"] = generated_text
+                        st.session_state["generated_article_type"] = article_type
+                        st.session_state["generated_selected_item"] = (
+                            dict(selected_item) if article_type == "アフィリエイト記事" else None
+                        )
                         st.session_state["article_revision"] = 0
                         st.session_state["generation_time"] = elapsed
                         st.session_state["generation_model"] = used_model
+
 
                         for key in (
                             "quality_result",
