@@ -2082,14 +2082,27 @@ if st.session_state.get("generated_article"):
         else:
             st.error("アフィリエイトリンク：未挿入です")
 
-    preview_key = f"generated_article_preview_{revision}"
-    st.text_area("記事内容", value=generated_text, height=400, key=preview_key)
+    # 記事生成ごとに異なる表示キーを使用
+    generation_version = st.session_state.get(
+        "generated_article_version", 0
+    )
+    preview_key = f"generated_article_preview_{generation_version}_{revision}"
+
+    st.text_area(
+        "記事内容",
+        value=generated_text,
+        height=400,
+        key=preview_key,
+    )
 
     if st.button("📚 この記事を保存する", use_container_width=True):
         generated_text = st.session_state.get(preview_key, generated_text)
-        generated_item = normalize_product_info(st.session_state.get("generated_selected_item"))
-        generated_type = st.session_state.get("generated_article_type", "一般記事")
-
+        generated_item = normalize_product_info(
+            st.session_state.get("generated_selected_item")
+        )
+        generated_type = st.session_state.get(
+            "generated_article_type", "一般記事"
+        )
         if generated_type == "アフィリエイト記事":
             if not generated_item:
                 st.error("商品情報がありません。記事を保存できません。")
