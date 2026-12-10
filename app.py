@@ -1590,26 +1590,44 @@ length = st.selectbox(
 # ボボの記事生成
 # --------------------------------
 
+
 if st.button("🤖 ボボに記事を作成させる", use_container_width=True):
-    selected_item = normalize_product_info(st.session_state.get("selected_rakuten_item"))
+    selected_item = normalize_product_info(
+        st.session_state.get("selected_rakuten_item")
+    )
 
     if not topic.strip():
         st.warning("記事のテーマを入力してください。")
+
     elif article_type == "アフィリエイト記事" and not selected_item:
-        st.warning("アフィリエイト記事を作成するには、先に紹介する商品を選択してください。")
+        st.warning(
+            "アフィリエイト記事を作成するには、先に紹介する商品を選択してください。"
+        )
+
     elif article_type == "アフィリエイト記事" and selected_item.get("is_demo"):
         st.error("テスト用商品では記事を生成できません。")
+
     elif article_type == "アフィリエイト記事" and not is_product_verified(selected_item):
-        st.warning("商品情報が未確認、またはURLが不足しています。商品ページとアフィリエイトURLを確認してください。")
+        st.warning(
+            "商品情報が未確認、またはURLが不足しています。商品ページとアフィリエイトURLを確認してください。"
+        )
+
     else:
         api_key = st.secrets.get("GEMINI_API_KEY", "")
+
         if not api_key:
             st.error("Gemini APIキーが設定されていません。")
+
         else:
             try:
                 start_time = time.perf_counter()
+
                 with st.spinner("ボボが記事を執筆しています..."):
                     client = genai.Client(api_key=api_key)
+
+                    # --------------------------------
+                    # 商品情報・執筆ルールの設定
+                    # --------------------------------
 
                     if article_type == "アフィリエイト記事":
                         product_details = f"""
@@ -1620,6 +1638,7 @@ if st.button("🤖 ボボに記事を作成させる", use_container_width=True)
 評価：{selected_item.get("review_average", "未取得")}
 口コミ件数：{selected_item.get("review_count", "未確認")}
 """
+
                         article_rules = """
 【アフィリエイト記事の執筆条件】
 ・商品を購入検討している読者に役立つ内容にする。
@@ -1642,6 +1661,7 @@ if st.button("🤖 ボボに記事を作成させる", use_container_width=True)
 ・自己紹介や挨拶、AI名、ライター名を書かない。
 ・記事タイトルから始める。
 """
+
                         article_structure = """
 【記事構成】
 1. 読者の悩みや疑問
@@ -1653,12 +1673,14 @@ if st.button("🤖 ボボに記事を作成させる", use_container_width=True)
 7. 購入前の確認ポイント
 8. まとめ
 """
+
                     else:
                         product_details = """
 【商品情報】
 この記事は一般記事です。商品情報や商品URLを使用する必要はありません。
 選択中の商品があっても、商品紹介は行わないでください。
 """
+
                         article_rules = """
 【一般記事の執筆条件】
 ・読者の悩みや疑問を解決する内容にする。
@@ -1673,6 +1695,7 @@ if st.button("🤖 ボボに記事を作成させる", use_container_width=True)
 ・自己紹介や挨拶、AI名、ライター名を書かない。
 ・記事タイトルから始める。
 """
+
                         article_structure = """
 【記事構成】
 1. 読者の悩みや疑問
@@ -1683,6 +1706,10 @@ if st.button("🤖 ボボに記事を作成させる", use_container_width=True)
 6. 注意点
 7. まとめ
 """
+
+                    # --------------------------------
+                    # 記事生成プロンプト
+                    # --------------------------------
 
                     prompt = f"""
 あなたはプロのWebライターです。
@@ -1709,9 +1736,17 @@ noteに掲載する完成度の高い記事を作成してください。
 ・完成した記事本文だけを出力する。
 
 {article_structure}
+
 完成した記事だけを出力してください。
 """
-                    generation_config = genai.types.GenerateContentConfig(max_output_tokens=6000)
+
+                    # --------------------------------
+                    # Gemini記事生成
+                    # --------------------------------
+
+                    generation_config = genai.types.GenerateContentConfig(
+                        max_output_tokens=6000
+                    )
 
                     try:
                         response = client.models.generate_content(
@@ -1719,37 +1754,92 @@ noteに掲載する完成度の高い記事を作成してください。
                             contents=prompt,
                             config=generation_config,
                         )
+
                         used_model = "gemini-3.5-flash-lite"
+
                     except Exception as e:
                         error_text = str(e)
-                        if any(code in error_text for code in ("503", "UNAVAILABLE", "404", "NOT_FOUND")):
-                            st.warning("軽量モデルが利用できないため、予備モデルに切り替えます...")
+
+                        if any(
+                            code in error_text
+                            for code in (
+                                "503",
+                                "UNAVAILABLE",
+                                "404",
+                                "NOT_FOUND",
+                            )
+                        ):
+                            st.warning(
+                                "軽量モデルが利用できないため、予備モデルに切り替えます..."
+                            )
+
                             response = client.models.generate_content(
                                 model="gemini-3.8-flash",
                                 contents=prompt,
                                 config=generation_config,
                             )
+
                             used_model = "gemini-3.8-flash"
+
                         else:
                             raise
 
-                    
-                             elapsed = time.perf_counter() - start_time
+                    # --------------------------------
+                    # 生成結果の取得
+                    # --------------------------------
+
+                    generated_text = response.text or ""
+
+                    if not generated_text.strip():
+                        st.error("記事を生成できませんでした。")
+
+                    else:
+                        # --------------------------------
+                        # アフィリエイトリンク挿入
+                        # --------------------------------
+
+                        if article_type == "アフィリエイト記事":
+                            generated_text = insert_affiliate_link(
+                                generated_text.strip(),
+                                selected_item,
+                            )
+
+                            if not has_affiliate_link_block(generated_text):
+                                st.error(
+                                    "記事は生成されましたが、アフィリエイトリンクを挿入できませんでした。"
+                                )
+                                st.stop()
+
+                        # --------------------------------
+                        # 生成結果の保存
+                        # --------------------------------
+
+                        elapsed = time.perf_counter() - start_time
 
                         st.session_state["generated_article"] = generated_text
+
                         st.session_state["generated_article_type"] = article_type
+
                         st.session_state["generated_selected_item"] = (
-                            dict(selected_item) if article_type == "アフィリエイト記事" else None
+                            dict(selected_item)
+                            if article_type == "アフィリエイト記事"
+                            else None
                         )
 
                         # 記事生成ごとに表示欄の番号を更新
                         st.session_state["generated_article_version"] = (
-                            st.session_state.get("generated_article_version", 0) + 1
+                            st.session_state.get(
+                                "generated_article_version", 0
+                            ) + 1
                         )
 
                         st.session_state["article_revision"] = 0
                         st.session_state["generation_time"] = elapsed
                         st.session_state["generation_model"] = used_model
+
+                        # --------------------------------
+                        # 前回の品質チェック情報をリセット
+                        # --------------------------------
 
                         for key in (
                             "quality_result",
@@ -1762,9 +1852,13 @@ noteに掲載する完成度の高い記事を作成してください。
                         ):
                             st.session_state.pop(key, None)
 
-                        st.success(f"記事が完成しました！ 処理時間：{elapsed:.1f}秒")
+                        st.success(
+                            f"記事が完成しました！ 処理時間：{elapsed:.1f}秒"
+                        )
+
             except Exception as e:
                 st.error(f"記事生成エラー：{e}")
+
 
 
 # --------------------------------
