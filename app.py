@@ -1734,30 +1734,22 @@ noteに掲載する完成度の高い記事を作成してください。
                             raise
 
                     
-                    generated_text = response.text or ""
-                    if not generated_text.strip():
-                        st.error("記事を生成できませんでした。")
-                    else:
-                        if article_type == "アフィリエイト記事":
-                            generated_text = insert_affiliate_link(generated_text.strip(), selected_item)
-                            if not has_affiliate_link_block(generated_text):
-                                st.error("記事は生成されましたが、アフィリエイトリンクを挿入できませんでした。")
-                                st.stop()
-
-                        elapsed = time.perf_counter() - start_time
-
-                        # 前回の記事表示データをリセット
-                        st.session_state.pop("generated_article_preview_0", None)
+                             elapsed = time.perf_counter() - start_time
 
                         st.session_state["generated_article"] = generated_text
                         st.session_state["generated_article_type"] = article_type
                         st.session_state["generated_selected_item"] = (
                             dict(selected_item) if article_type == "アフィリエイト記事" else None
                         )
+
+                        # 記事生成ごとに表示欄の番号を更新
+                        st.session_state["generated_article_version"] = (
+                            st.session_state.get("generated_article_version", 0) + 1
+                        )
+
                         st.session_state["article_revision"] = 0
                         st.session_state["generation_time"] = elapsed
                         st.session_state["generation_model"] = used_model
-
 
                         for key in (
                             "quality_result",
