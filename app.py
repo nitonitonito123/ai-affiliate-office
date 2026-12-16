@@ -173,7 +173,7 @@ def extract_affiliate_block(article):
 
 
 def replace_saved_affiliate_url(article, item, new_url):
-    """保存済み記事の広告ブロック内にあるリンク先だけを差し替える。"""
+    """保存済み記事の広告リンクを、対象記事内だけで更新する。"""
     article = article or ""
     item = normalize_product_info(item) or {}
     new_url = (new_url or "").strip()
@@ -183,20 +183,48 @@ def replace_saved_affiliate_url(article, item, new_url):
         raise ValueError("URLは https:// または http:// から入力してください。")
 
     item["affiliate_url"] = new_url
+    product_name = (item.get("name") or "紹介商品").strip()
 
+    # 新形式：広告ブロックの開始・終了マーカーがある場合
     if AFFILIATE_BLOCK_START in article and AFFILIATE_BLOCK_END in article:
         before, remainder = article.split(AFFILIATE_BLOCK_START, 1)
         block, after = remainder.split(AFFILIATE_BLOCK_END, 1)
         link_pattern = r"(\]\()([^)]*)(\))"
         if re.search(link_pattern, block):
-            block = re.sub(link_pattern, lambda match: match.group(1) + new_url + match.group(3), block, count=1)
+            block = re.sub(
+                link_pattern,
+                lambda match: match.group(1) + new_url + match.group(3),
+                block,
+                count=1,
+            )
         else:
-            product_name = (item.get("name") or "紹介商品").strip()
             block = block.rstrip() + f"\n\n[**{product_name}の詳細・購入はこちら**]({new_url})\n"
         article = before + AFFILIATE_BLOCK_START + block + AFFILIATE_BLOCK_END + after
-    else:
-        article = insert_affiliate_link(article, item)
+        return article, item
 
+    # 旧形式：マーカーがない過去記事では、広告案内見出し以降のリンクだけを更新
+    legacy_headings = ("## 気になる方はこちら", "## 商品ページはこちら")
+    heading_positions = [article.find(h) for h in legacy_headings if article.find(h) >= 0]
+    if heading_positions:
+        section_start = min(heading_positions)
+        before = article[:section_start]
+        section = article[section_start:]
+        link_pattern = r"(\]\()([^)]*)(\))"
+        if re.search(link_pattern, section):
+            section = re.sub(
+                link_pattern,
+                lambda match: match.group(1) + new_url + match.group(3),
+                section,
+                count=1,
+            )
+            article = before + section
+        else:
+            section = section.rstrip() + f"\n\n[**{product_name}の詳細・購入はこちら**]({new_url})\n"
+            article = before + section
+        return article, item
+
+    # 広告ブロックがない場合は、既存本文を残して末尾に広告ブロックを追加
+    article = insert_affiliate_link(article, item)
     return article, item
 
 
