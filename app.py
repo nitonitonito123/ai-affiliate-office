@@ -2213,6 +2213,7 @@ if saved_articles:
     quality_body_key = f"saved_quality_body_{article_id}"
     quality_title_key = f"saved_quality_title_{article_id}"
     pending_revision_key = f"pending_saved_revision_{article_id}"
+    pending_affiliate_body_key = f"pending_saved_affiliate_body_{article_id}"
     auto_count_key = f"saved_auto_revision_count_{article_id}"
     auto_approved_key = f"saved_auto_approved_{article_id}"
     auto_result_key = f"saved_auto_result_{article_id}"
@@ -2223,6 +2224,8 @@ if saved_articles:
         st.session_state[body_key] = selected_article["body"]
     if pending_revision_key in st.session_state:
         st.session_state[body_key] = st.session_state.pop(pending_revision_key)
+    if pending_affiliate_body_key in st.session_state:
+        st.session_state[body_key] = st.session_state.pop(pending_affiliate_body_key)
 
     st.subheader("✏️ 記事の編集")
     edited_title = st.text_input("記事タイトル", key=title_key)
@@ -2321,7 +2324,9 @@ if saved_articles:
                     product_info=updated_product_info,
                     update_product_info=True,
                 )
-                st.session_state[body_key] = updated_body
+                # ウィジェット生成後に body_key を直接変更すると Streamlit が例外を出すため、
+                # 次回 rerun のウィジェット生成前に反映する pending キーへ退避する。
+                st.session_state[pending_affiliate_body_key] = updated_body
                 clear_saved_quality_state(article_id)
                 st.success("この記事専用の広告リンクを保存しました。他の記事のリンクは変更していません。")
                 st.rerun()
