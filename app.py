@@ -172,6 +172,34 @@ def extract_affiliate_block(article):
     return AFFILIATE_BLOCK_START + tail.split(AFFILIATE_BLOCK_END, 1)[0] + AFFILIATE_BLOCK_END
 
 
+def replace_saved_affiliate_url(article, item, new_url):
+    """保存済み記事の広告ブロック内にあるリンク先だけを差し替える。"""
+    article = article or ""
+    item = normalize_product_info(item) or {}
+    new_url = (new_url or "").strip()
+    if not new_url:
+        raise ValueError("アフィリエイトURLを入力してください。")
+    if not new_url.startswith(("https://", "http://")):
+        raise ValueError("URLは https:// または http:// から入力してください。")
+
+    item["affiliate_url"] = new_url
+
+    if AFFILIATE_BLOCK_START in article and AFFILIATE_BLOCK_END in article:
+        before, remainder = article.split(AFFILIATE_BLOCK_START, 1)
+        block, after = remainder.split(AFFILIATE_BLOCK_END, 1)
+        link_pattern = r"(\]\()([^)]*)(\))"
+        if re.search(link_pattern, block):
+            block = re.sub(link_pattern, lambda match: match.group(1) + new_url + match.group(3), block, count=1)
+        else:
+            product_name = (item.get("name") or "紹介商品").strip()
+            block = block.rstrip() + f"\n\n[**{product_name}の詳細・購入はこちら**]({new_url})\n"
+        article = before + AFFILIATE_BLOCK_START + block + AFFILIATE_BLOCK_END + after
+    else:
+        article = insert_affiliate_link(article, item)
+
+    return article, item
+
+
 def ensure_pr_disclosure(article):
     if not article:
         return article
@@ -2236,6 +2264,41 @@ if saved_articles:
                 st.info("上部のA8.net商品選択または手動商品登録で、この記事で実際に紹介している商品を選択してください。")
     else:
         st.info("一般記事のため、商品情報の紐付け・商品確認は不要です。")
+
+    # --------------------------------
+    # 保存済み記事ごとのA8.net広告リンク管理
+    # --------------------------------
+
+    if saved_article_type == "アフィリエイト記事" and saved_product_info:
+        st.divider()
+        st.subheader("🔗 この記事専用のA8.net広告リンク")
+        st.caption("この記事だけで使用する広告リンクを登録します。ほかの記事のリンクは変更されません。")
+        saved_affiliate_url = st.text_input(
+            "A8.net広告URL",
+            value=saved_product_info.get("affiliate_url", ""),
+            key=f"saved_affiliate_url_{article_id}",
+            placeholder="https://px.a8.net/ から始まるURL",
+        )
+        if st.button("この記事の広告リンクを保存・更新", key=f"save_saved_affiliate_url_{article_id}", use_container_width=True):
+            try:
+                updated_body, updated_product_info = replace_saved_affiliate_url(
+                    edited_body,
+                    saved_product_info,
+                    saved_affiliate_url,
+                )
+                update_article(
+                    article_id,
+                    edited_title.strip() or selected_article["title"],
+                    updated_body,
+                    product_info=updated_product_info,
+                    update_product_info=True,
+                )
+                st.session_state[body_key] = updated_body
+                clear_saved_quality_state(article_id)
+                st.success("この記事専用の広告リンクを保存しました。他の記事のリンクは変更していません。")
+                st.rerun()
+            except Exception as e:
+                st.error(f"広告リンクの保存エラー：{e}")
 
     # --------------------------------
     # 公開・アクセス・報酬管理
